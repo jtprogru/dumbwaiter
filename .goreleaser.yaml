@@ -51,6 +51,8 @@ archives:
           mtime: "{{ .CommitDate }}"
       - src: README.md
         info: *commit-mtime
+      - src: CHANGELOG.md
+        info: *commit-mtime
       - src: config.example.yaml
         info: *commit-mtime
       - src: deploy/systemd/*
