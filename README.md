@@ -1,6 +1,6 @@
 # dumbwaiter
 
-Минимальный reverse proxy, который раздаёт статические сайты из S3-совместимого хранилища. Рассчитан на Kubernetes: один бинарник на stdlib плюс четыре зависимости (SigV4-подпись из aws-sdk-go-v2, quic-go для HTTP/3, yaml, VictoriaMetrics/metrics для метрик), distroless-образ, конфиг в YAML. Так же запускается на отдельном сервере в Docker Compose или как systemd-сервис.
+Минимальный reverse proxy, который раздаёт статические сайты из S3-совместимого хранилища. Рассчитан на Kubernetes: один бинарник на Go, distroless-образ, конфиг в YAML. Прямые зависимости: aws-sdk-go-v2 для подписи SigV4, quic-go для HTTP/3, yaml, VictoriaMetrics/metrics для метрик и x/net для проверки HTTP-заголовков. Так же запускается на отдельном сервере в Docker Compose или как systemd-сервис.
 
 ## Что умеет
 
@@ -484,6 +484,8 @@ golangci-lint и govulncheck ставятся в `./bin` запиненных в
 Версия везде одна и без `v`: бинарник (`-version`, метрика `dumbwaiter_build_info`), образ, версия и `appVersion` чарта, архивы и заголовок релиза. Букву `v` несёт только git-тег `v1.2.0`, этого требуют Go-модули. Чарту `v` запрещает и сам Helm: такая версия не проходит SemVer2, и без явного `--version` Helm её не находит.
 
 ## Релизы
+
+[История изменений и инструкции по обновлению](CHANGELOG.md) по версиям, начиная с `0.1.0`.
 
 Релиз собирает `.github/workflows/release.yaml` по тегу `vX.Y.Z` на коммите из `main`. Перед тегом `make set-version VERSION=X.Y.Z` выставляет версию в файлах репозитория, иначе workflow выдаст предупреждение (артефакты всё равно получат версию из тега). Сначала прогоняется весь CI, затем публикуются архивы с бинарниками для linux и darwin, образ `ghcr.io/jtprogru/dumbwaiter:X.Y.Z` для amd64 и arm64 и чарт `oci://ghcr.io/jtprogru/charts/dumbwaiter` версии `X.Y.Z`. Release notes берутся из сообщения аннотированного тега, без него GoReleaser соберёт их из коммитов. Релиз вручную создавать не нужно, его делает workflow.
 
