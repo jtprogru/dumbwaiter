@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
+	"golang.org/x/net/http/httpguts"
 )
 
 type Config struct {
@@ -427,9 +429,23 @@ func (c *Config) validate() error {
 		if site.Index == "" || strings.HasSuffix(site.Index, "/") {
 			add("%s.index: must be an object name like index.html", p)
 		}
-		for name := range site.Headers {
-			if name == "" || strings.ContainsAny(name, " :\r\n") {
+		headerNames := make(map[string]bool, len(site.Headers))
+		for name, value := range site.Headers {
+			if !httpguts.ValidHeaderFieldName(name) {
 				add("%s.headers: invalid header name %q", p, name)
+				continue
+			}
+			key := http.CanonicalHeaderKey(name)
+			if headerNames[key] {
+				add("%s.headers.%s: duplicate header name (case-insensitive)", p, key)
+			}
+			headerNames[key] = true
+			if !httpguts.ValidHeaderFieldValue(value) {
+				add("%s.headers.%s: invalid header value", p, key)
+			}
+			switch key {
+			case "Content-Length", "Transfer-Encoding", "Connection":
+				add("%s.headers.%s: managed by the HTTP server", p, key)
 			}
 		}
 		where := "s3"

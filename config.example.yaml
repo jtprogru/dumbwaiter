@@ -98,6 +98,8 @@ sites:
     # Total time to select a response across all lookups and fallbacks.
     # Once selected, streaming uses read/write idle timeouts instead.
     lookup_timeout: 30s
+    # Names are case-insensitive. Do not set Content-Length, Transfer-Encoding
+    # or Connection here: the server manages them for each response.
     # On 5xx only HSTS, CSP, X-Frame-Options and Referrer-Policy carry over;
     # the proxy forces nosniff and Cache-Control: no-store.
     headers:
