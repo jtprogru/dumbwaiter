@@ -199,11 +199,10 @@ func Parse(raw []byte) (*Config, error) {
 var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
 // expandEnv substitutes ${VAR} in scalar values, never in comments. A bare
-// $ stays as is, so header values with dollar signs survive. Unset
-// variables are an error: an empty secret key is easier to catch here than
-// as a 403 from S3.
+// $ stays as is, so header values with dollar signs survive.
 func expandEnv(root *yaml.Node) error {
 	var missing []string
+	empty := make(map[yamlPosition]bool)
 	var walk func(n *yaml.Node)
 	walk = func(n *yaml.Node) {
 		if n.Kind == yaml.ScalarNode && strings.Contains(n.Value, "${") {
@@ -219,6 +218,9 @@ func expandEnv(root *yaml.Node) error {
 				// Let a plain scalar resolve again: port: ${PORT} is an int.
 				n.Tag = ""
 			}
+			if n.Value == "" {
+				empty[yamlPosition{n.Line, n.Column}] = true
+			}
 		}
 		for _, c := range n.Content {
 			walk(c)
@@ -227,6 +229,53 @@ func expandEnv(root *yaml.Node) error {
 	walk(root)
 	if len(missing) > 0 {
 		return fmt.Errorf("config references unset environment variables: %s", strings.Join(missing, ", "))
+	}
+	if len(empty) > 0 {
+		return checkEmptyCredentials(root, empty)
+	}
+	return nil
+}
+
+type yamlPosition struct{ line, column int }
+
+// Let YAML resolve merges and site aliases. Decode copies scalar nodes, so
+// match their source positions before Marshal discards that information.
+func checkEmptyCredentials(root *yaml.Node, empty map[yamlPosition]bool) error {
+	type credentials struct {
+		AccessKeyID     yaml.Node `yaml:"access_key_id"`
+		SecretAccessKey yaml.Node `yaml:"secret_access_key"`
+	}
+	var fields struct {
+		S3    credentials `yaml:"s3"`
+		Sites []struct {
+			S3 credentials `yaml:"s3"`
+		} `yaml:"sites"`
+	}
+	if err := root.Decode(&fields); err != nil {
+		return fmt.Errorf("parse config: %w", err)
+	}
+	isEmpty := func(n *yaml.Node) bool {
+		if n.Kind == yaml.AliasNode {
+			n = n.Alias
+		}
+		return empty[yamlPosition{n.Line, n.Column}]
+	}
+	check := func(path string, s credentials) error {
+		if isEmpty(&s.AccessKeyID) {
+			return fmt.Errorf("%s.access_key_id: environment expansion produced an empty value", path)
+		}
+		if isEmpty(&s.SecretAccessKey) {
+			return fmt.Errorf("%s.secret_access_key: environment expansion produced an empty value", path)
+		}
+		return nil
+	}
+	if err := check("s3", fields.S3); err != nil {
+		return err
+	}
+	for i := range fields.Sites {
+		if err := check(fmt.Sprintf("sites[%d].s3", i), fields.Sites[i].S3); err != nil {
+			return err
+		}
 	}
 	return nil
 }

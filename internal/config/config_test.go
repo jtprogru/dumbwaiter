@@ -85,6 +85,85 @@ sites:
 	}
 }
 
+func TestCredentialExpansion(t *testing.T) {
+	t.Setenv("TEST_ID", "syntheticID")
+	t.Setenv("TEST_SECRET", "syntheticSecret")
+	t.Setenv("TEST_EMPTY", "")
+	t.Setenv("TEST_FIELD", "access_key_id")
+	for _, scope := range []string{"s3", "sites[1].s3"} {
+		t.Run(scope, func(t *testing.T) {
+			for _, tc := range []struct {
+				name, fields, wantErr string
+				signed                bool
+			}{
+				{"omitted", "", "", false},
+				{"empty literals", `access_key_id: '', secret_access_key: ""`, "", false},
+				{"unset", `access_key_id: "${dumbwaiter_TEST_UNSET}"`, "unset environment variables: dumbwaiter_TEST_UNSET", false},
+				{"both empty", `access_key_id: '${TEST_EMPTY}', secret_access_key: "${TEST_EMPTY}"`, scope + ".access_key_id", false},
+				{"empty ID", `access_key_id: "${TEST_EMPTY}", secret_access_key: "${TEST_SECRET}"`, scope + ".access_key_id", false},
+				{"empty secret", `access_key_id: "${TEST_ID}", secret_access_key: '${TEST_EMPTY}${TEST_EMPTY}'`, scope + ".secret_access_key", false},
+				{"expanded field name", `"${TEST_FIELD}": "${TEST_EMPTY}"`, scope + ".access_key_id", false},
+				{"alias from header", `secret_access_key: *empty`, scope + ".secret_access_key", false},
+				{"merged credentials", `<<: *defaults`, scope + ".access_key_id", false},
+				{"overridden merge", `<<: *defaults, access_key_id: ''`, "", false},
+				{"signed", `access_key_id: "${TEST_EMPTY}${TEST_ID}", secret_access_key: '${TEST_SECRET}'`, "", true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					storage := `{endpoint: "http://storage", ` + tc.fields + `}`
+					raw := `sites:
+  - hosts: [a.test]
+    bucket: first
+    headers: &defaults
+      access_key_id: &empty "${TEST_EMPTY}"
+  - hosts: [b.test]
+    bucket: second
+`
+					if scope == "s3" {
+						raw += "s3: " + storage
+					} else {
+						raw += "    s3: " + storage + "\ns3: {endpoint: 'http://default', access_key_id: parent, secret_access_key: parent}"
+					}
+					cfg, err := Parse([]byte(raw))
+					if tc.wantErr != "" {
+						if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+							t.Fatalf("expected error containing %q", tc.wantErr)
+						}
+						if strings.Contains(err.Error(), "synthetic") || strings.Contains(err.Error(), "http://") {
+							t.Error("diagnostic exposed credentials or configuration")
+						}
+						return
+					}
+					if err != nil {
+						t.Fatal("valid configuration rejected")
+					}
+					got := cfg.Sites[1].Storage(cfg.S3)
+					if tc.signed {
+						if got.AccessKeyID != "syntheticID" || got.SecretAccessKey != "syntheticSecret" {
+							t.Error("wrong signing credentials")
+						}
+					} else if got.AccessKeyID != "" || got.SecretAccessKey != "" {
+						t.Error("expected anonymous storage")
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestPlainEmptyCredentialExpansion(t *testing.T) {
+	t.Setenv("TEST_EMPTY", "")
+	_, err := Parse([]byte(`
+s3:
+  endpoint: http://storage
+  access_key_id: ${TEST_EMPTY}
+  secret_access_key: ${TEST_EMPTY}
+sites: [{hosts: [a.test], bucket: first}]
+`))
+	if err == nil || !strings.Contains(err.Error(), "s3.access_key_id") {
+		t.Fatal("plain empty credentials accepted or missing field path")
+	}
+}
+
 func TestParseEmpty(t *testing.T) {
 	if _, err := Parse(nil); err == nil || !strings.Contains(err.Error(), "at least one site") {
 		t.Fatalf("got %v", err)
