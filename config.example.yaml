@@ -71,7 +71,8 @@ s3:
   # true:  https://endpoint/bucket/key  (MinIO, Ceph, most self-hosted)
   # false: https://bucket.endpoint/key  (AWS default)
   path_style: false
-  # Leave both empty for anonymous access to a public bucket.
+  # Both variables must be set and non-empty. For anonymous access to a
+  # public bucket, remove both fields below.
   access_key_id: ${S3_ACCESS_KEY_ID}
   secret_access_key: ${S3_SECRET_ACCESS_KEY}
   # Time to wait for S3 response headers.
@@ -97,6 +98,10 @@ sites:
     # Total time to select a response across all lookups and fallbacks.
     # Once selected, streaming uses read/write idle timeouts instead.
     lookup_timeout: 30s
+    # Names are case-insensitive. Do not set Content-Length, Transfer-Encoding
+    # or Connection here: the server manages them for each response.
+    # On 5xx only HSTS, CSP, X-Frame-Options and Referrer-Policy carry over;
+    # the proxy forces nosniff and Cache-Control: no-store.
     headers:
       Strict-Transport-Security: max-age=31536000
       X-Content-Type-Options: nosniff

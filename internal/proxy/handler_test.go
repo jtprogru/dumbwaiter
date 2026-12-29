@@ -5,8 +5,10 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -85,8 +87,8 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // between signing and sending, the classic S3 escaping bug.
 func (f *fakeS3) checkSignature(r *http.Request) {
 	got := r.Header.Get("Authorization")
-	if !strings.HasPrefix(got, "AWS4-HMAC-SHA256 Credential="+f.creds.AccessKeyID+"/") {
-		f.t.Errorf("unexpected Authorization header %q", got)
+	if len(r.Header.Values("Authorization")) != 1 || !strings.HasPrefix(got, "AWS4-HMAC-SHA256 Credential="+f.creds.AccessKeyID+"/") {
+		f.t.Error("missing signature or unexpected S3 identity")
 		return
 	}
 	ts, err := time.Parse("20060102T150405Z", r.Header.Get("X-Amz-Date"))
@@ -107,7 +109,7 @@ func (f *fakeS3) checkSignature(r *http.Request) {
 		return
 	}
 	if want := req.Header.Get("Authorization"); want != got {
-		f.t.Errorf("signature mismatch for %s\n got: %s\nwant: %s", r.RequestURI, got, want)
+		f.t.Error("S3 signature mismatch")
 	}
 }
 
@@ -128,7 +130,12 @@ func (f *fakeS3) requested() []string {
 func newTestHandler(t *testing.T, fake *fakeS3, site config.Site) *Handler {
 	t.Helper()
 	fake.t = t
-	upstream := httptest.NewServer(fake)
+	return newBackendHandler(t, fake, fake.creds, site)
+}
+
+func newBackendHandler(t *testing.T, backend http.Handler, creds *aws.Credentials, site config.Site) *Handler {
+	t.Helper()
+	upstream := httptest.NewServer(backend)
 	t.Cleanup(upstream.Close)
 
 	if site.Hosts == nil {
@@ -152,9 +159,9 @@ func newTestHandler(t *testing.T, fake *fakeS3, site config.Site) *Handler {
 		PathStyle: true,
 		Timeout:   5 * time.Second,
 	}
-	if fake.creds != nil {
-		storage.AccessKeyID = fake.creds.AccessKeyID
-		storage.SecretAccessKey = fake.creds.SecretAccessKey
+	if creds != nil {
+		storage.AccessKeyID = creds.AccessKeyID
+		storage.SecretAccessKey = creds.SecretAccessKey
 	}
 	h, err := New(&config.Config{Server: config.Server{MaxInFlight: 256}, S3: storage, Sites: []config.Site{site}}, metrics.New(), slog.New(slog.DiscardHandler))
 	if err != nil {
@@ -325,6 +332,95 @@ func TestSignedRequests(t *testing.T) {
 		if rec.Code != 206 || rec.Body.String() != want {
 			t.Errorf("%s: %d %q", target, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestS3HeaderBoundaries(t *testing.T) {
+	for _, mode := range []string{"anonymous", "signed"} {
+		t.Run(mode, func(t *testing.T) {
+			var creds *aws.Credentials
+			if mode == "signed" {
+				creds = &aws.Credentials{AccessKeyID: "test-id", SecretAccessKey: "test-key"}
+			}
+			forward := map[string]string{
+				"Range": "bytes=0-2", "If-Range": `"v1"`, "If-Match": `"v1"`, "If-None-Match": `"v0"`,
+				"If-Modified-Since": "Thu, 01 Jan 2026 00:00:00 GMT", "If-Unmodified-Since": "Sat, 03 Jan 2026 00:00:00 GMT",
+			}
+			client := maps.Clone(forward)
+			client["Authorization"] = "Bearer client-token"
+			client["Cookie"] = "session=client-cookie"
+			client["X-Amz-Security-Token"] = "client-session"
+			client["X-Amz-Meta-Private"] = "client-meta"
+			client["X-Private"] = "client-private"
+			metadata := http.Header{
+				"Accept-Ranges": {"bytes"}, "Cache-Control": {"max-age=60"}, "Content-Disposition": {"inline"},
+				"Content-Encoding": {"br"}, "Content-Language": {"en"}, "Content-Length": {"3"},
+				"Content-Range": {"bytes 0-2/6"}, "Content-Type": {"text/plain"}, "Etag": {`"v1"`},
+				"Expires": {"Sat, 03 Jan 2026 00:00:00 GMT"}, "Last-Modified": {"Fri, 02 Jan 2026 00:00:00 GMT"},
+			}
+			backend := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.RawQuery != "" {
+					t.Error("client query reached S3")
+				}
+				for k, v := range forward {
+					if !slices.Equal(r.Header.Values(k), []string{v}) {
+						t.Errorf("unexpected forwarded %s", k)
+					}
+				}
+				for _, k := range []string{"Cookie", "X-Amz-Security-Token", "X-Amz-Meta-Private", "X-Private"} {
+					if r.Header.Values(k) != nil {
+						t.Errorf("client %s reached S3", k)
+					}
+				}
+				if creds != nil {
+					(&fakeS3{t: t, creds: creds}).checkSignature(r)
+				} else if r.Header.Values("Authorization") != nil {
+					t.Error("anonymous request contains Authorization")
+				}
+				maps.Copy(w.Header(), metadata)
+				w.Header().Set("Set-Cookie", "internal=private")
+				w.Header().Set("X-Amz-Request-Id", "internal-id")
+				w.Header().Set("X-Amz-Meta-Private", "internal-meta")
+				w.Header().Set("X-Private", "internal")
+				w.WriteHeader(http.StatusPartialContent)
+				io.WriteString(w, "abc")
+			})
+			h := newBackendHandler(t, backend, creds, config.Site{Headers: map[string]string{"Cache-Control": "private"}})
+			rec := do(h, "GET", "http://example.com/file?private=query", client)
+			resp := rec.Result()
+			defer resp.Body.Close()
+			want := metadata.Clone()
+			want.Set("Cache-Control", "private")
+			want.Set("X-Content-Type-Options", "nosniff")
+			if resp.StatusCode != http.StatusPartialContent || rec.Body.String() != "abc" || !maps.EqualFunc(resp.Header, want, slices.Equal[[]string]) {
+				t.Error("expected partial object with only public metadata and site overrides")
+			}
+		})
+	}
+}
+
+func TestS3RedirectIsPrivate(t *testing.T) {
+	for _, mode := range []string{"anonymous", "signed"} {
+		t.Run(mode, func(t *testing.T) {
+			var creds *aws.Credentials
+			if mode == "signed" {
+				creds = &aws.Credentials{AccessKeyID: "test-id", SecretAccessKey: "test-key"}
+			}
+			target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Error("followed S3 redirect")
+			}))
+			defer target.Close()
+			backend := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Location", target.URL+"/internal")
+				s3Error(w, http.StatusTemporaryRedirect, "TemporaryRedirect")
+			})
+			rec := do(newBackendHandler(t, backend, creds, config.Site{}), "GET", "http://example.com/file", nil)
+			resp := rec.Result()
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusBadGateway || resp.Header.Values("Location") != nil || rec.Body.String() != "bad gateway\n" {
+				t.Error("expected 502 without internal Location or S3 XML")
+			}
+		})
 	}
 }
 

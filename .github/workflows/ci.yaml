@@ -30,6 +30,21 @@ env:
   HELM_VERSION: v4.3.1
 
 jobs:
+  rustfs:
+    name: S3 compatibility (RustFS)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - run: make test-integration-s3
+
   monitoring:
     name: Local monitoring integration
     runs-on: ubuntu-latest
@@ -123,7 +138,10 @@ jobs:
         run: |
           total=$(go tool cover -func=cover.out | awk 'END { print $NF }')
           {
-            echo "### Coverage: $total"
+            echo "### Production statement coverage: $total"
+            echo
+            echo 'All Go test packages under -race, instrumenting local dependencies of cmd/dumbwaiter (including main) with -coverpkg.'
+            echo 'Baseline at 3cd870d: 86.8% with this method, 79.2% with the old per-package profile. Report only.'
             echo
             echo '<details><summary>By function</summary>'
             echo
@@ -141,6 +159,24 @@ jobs:
           name: coverage
           path: cover.out
           retention-days: 14
+
+  security-contracts:
+    name: Security contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - run: make check-security
 
   configs:
     name: Configs, manifests, chart, compose
@@ -163,7 +199,7 @@ jobs:
 
       # kubectl and docker compose come with the runner image.
       - name: Validate every committed config, overlay, chart and compose file
-        run: make check-configs manifests helm-lint check-network-policies compose-config
+        run: make check-configs manifests helm-lint compose-config
 
       - name: Upload rendered manifests
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -37,7 +37,8 @@ config:
   s3:
     endpoint: https://storage.yandexcloud.net
     region: ru-central1
-    # Remove both keys for anonymous access to a public bucket.
+    # Both Secret values must be non-empty. For anonymous access, set both
+    # fields to null in your values override to remove these defaults.
     access_key_id: ${S3_ACCESS_KEY_ID}
     secret_access_key: ${S3_SECRET_ACCESS_KEY}
   sites:

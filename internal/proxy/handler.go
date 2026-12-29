@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/jtprogru/dumbwaiter/internal/config"
@@ -43,8 +44,8 @@ var passHeaders = []string{
 	"Last-Modified",
 }
 
-// Validators make no sense on an error page served in place of another URL.
-var errorPageSkip = map[string]bool{"Etag": true, "Last-Modified": true, "Accept-Ranges": true}
+// A custom 404 cannot validate or serve ranges of the requested resource.
+var errorPageSkip = map[string]bool{"Etag": true, "Last-Modified": true, "Accept-Ranges": true, "Content-Range": true}
 
 type objectStore interface {
 	Do(ctx context.Context, method, bucket, key string, hdr http.Header) (*http.Response, error)
@@ -148,14 +149,27 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *site) reject(w http.ResponseWriter, r *http.Request, scope string) {
 	s.metrics.AdmissionRejected(config.NormalizeHost(r.Host), scope)
 	w.Header().Set("Retry-After", "1")
-	w.Header().Set("Cache-Control", "no-store")
-	http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+	s.serverError(w, "service unavailable", http.StatusServiceUnavailable)
 }
 
-func (s *site) serve(w http.ResponseWriter, r *http.Request) {
-	r, budget := newLookup(r, s.cfg.LookupTimeout)
-	defer budget.close()
+func (s *site) serverError(w http.ResponseWriter, message string, status int) {
+	// Keep only site security policy on 5xx. http.Error adds nosniff.
+	for _, key := range []string{"Strict-Transport-Security", "Content-Security-Policy", "Referrer-Policy", "X-Frame-Options"} {
+		if _, ok := s.headers[key]; ok {
+			w.Header().Set(key, s.headers.Get(key))
+		}
+	}
+	// A transient failure must not inherit the site's cache lifetime.
+	w.Header().Set("Cache-Control", "no-store")
+	http.Error(w, message, status)
+}
+
+func (s *site) setHeaders(w http.ResponseWriter, object bool) {
 	for k := range s.headers {
+		// Generated redirects and client errors keep caching policy, not object metadata.
+		if !object && k != "Cache-Control" && k != "Expires" && slices.Contains(passHeaders, k) {
+			continue
+		}
 		w.Header().Set(k, s.headers.Get(k))
 	}
 	// Content types come from object metadata or an extension guess, so the
@@ -163,6 +177,11 @@ func (s *site) serve(w http.ResponseWriter, r *http.Request) {
 	if _, fromConfig := s.headers["X-Content-Type-Options"]; !fromConfig {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 	}
+}
+
+func (s *site) serve(w http.ResponseWriter, r *http.Request) {
+	r, budget := newLookup(r, s.cfg.LookupTimeout)
+	defer budget.close()
 
 	// path.Clean resolves "..", so a request cannot leave the site prefix.
 	rel := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
@@ -190,6 +209,7 @@ func (s *site) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			loc := (&url.URL{Path: "/" + rel + "/", RawQuery: r.URL.RawQuery}).String()
+			s.setHeaders(w, false)
 			http.Redirect(w, r, loc, http.StatusMovedPermanently)
 			return
 		}
@@ -207,6 +227,7 @@ func (s *site) serve(w http.ResponseWriter, r *http.Request) {
 
 	budget.finish()
 	if !s.lookupFailed(w, r) {
+		s.setHeaders(w, false)
 		http.Error(w, "not found", http.StatusNotFound)
 	}
 }
@@ -238,6 +259,7 @@ func (s *site) tryServe(w http.ResponseWriter, r *http.Request, budget *lookup, 
 	switch resp.StatusCode {
 	case http.StatusPreconditionFailed, http.StatusRequestedRangeNotSatisfiable:
 		// S3 puts an XML error into the body, the client does not need it.
+		s.setHeaders(w, false)
 		http.Error(w, http.StatusText(resp.StatusCode), resp.StatusCode)
 		return true
 	case http.StatusPartialContent, http.StatusNotModified:
@@ -246,9 +268,14 @@ func (s *site) tryServe(w http.ResponseWriter, r *http.Request, budget *lookup, 
 		}
 	}
 
+	s.setHeaders(w, true)
 	h := w.Header()
 	for _, k := range passHeaders {
-		if _, fromConfig := s.headers[k]; fromConfig || (errorPage && errorPageSkip[k]) {
+		if errorPage && errorPageSkip[k] {
+			h.Del(k)
+			continue
+		}
+		if _, fromConfig := s.headers[k]; fromConfig {
 			continue
 		}
 		if v := resp.Header.Values(k); len(v) > 0 {
@@ -287,7 +314,7 @@ func (s *site) fetch(w http.ResponseWriter, r *http.Request, method, key string,
 			return nil, false
 		}
 		s.log.Error("s3 request failed", "key", key, "err", err)
-		http.Error(w, "bad gateway", http.StatusBadGateway)
+		s.serverError(w, "bad gateway", http.StatusBadGateway)
 		return nil, false
 	}
 
@@ -324,7 +351,7 @@ func (s *site) fetch(w http.ResponseWriter, r *http.Request, method, key string,
 		}
 		s.log.Error("unexpected s3 response", "key", key, "status", resp.StatusCode, "code", code)
 	}
-	http.Error(w, "bad gateway", http.StatusBadGateway)
+	s.serverError(w, "bad gateway", http.StatusBadGateway)
 	return nil, false
 }
 
@@ -335,8 +362,7 @@ func (s *site) lookupFailed(w http.ResponseWriter, r *http.Request) bool {
 	}
 	if errors.Is(cause, context.DeadlineExceeded) {
 		s.metrics.LookupTimeout(config.NormalizeHost(r.Host))
-		w.Header().Set("Cache-Control", "no-store")
-		http.Error(w, "gateway timeout", http.StatusGatewayTimeout)
+		s.serverError(w, "gateway timeout", http.StatusGatewayTimeout)
 	}
 	// A canceled client no longer needs a response.
 	return true

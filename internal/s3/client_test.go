@@ -37,6 +37,41 @@ func TestObjectURL(t *testing.T) {
 	}
 }
 
+func TestClientDoesNotFollowRedirects(t *testing.T) {
+	for _, mode := range []string{"anonymous", "signed"} {
+		t.Run(mode, func(t *testing.T) {
+			target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Error("redirect target received an S3 request")
+			}))
+			defer target.Close()
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				signed := strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential=test-id/")
+				if signed != (mode == "signed") {
+					t.Error("unexpected S3 authentication mode")
+				}
+				http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+			}))
+			defer upstream.Close()
+			cfg := config.S3{Endpoint: upstream.URL, PathStyle: true, Region: "test-region"}
+			if mode == "signed" {
+				cfg.AccessKeyID, cfg.SecretAccessKey = "test-id", "test-key"
+			}
+			c, err := New(cfg, metrics.New())
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := c.Do(t.Context(), http.MethodGet, "site", "file", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusTemporaryRedirect || resp.Header.Get("Location") != target.URL {
+				t.Error("client did not return the original redirect response")
+			}
+		})
+	}
+}
+
 func TestRequestMetrics(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/site/slow" {
