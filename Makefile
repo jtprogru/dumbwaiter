@@ -97,8 +97,11 @@ tidy-check: ## Fail if go.mod or go.sum need go mod tidy
 test: ## Short tests with coverage
 	$(GO) test --short -coverprofile=$(COVERPROFILE) $(GOTEST_FLAGS) ./...
 
-test-race: ## Race tests with coverage (this is what CI runs)
-	$(GO) test -race -coverprofile=$(COVERPROFILE) $(GOTEST_FLAGS) ./...
+test-race: ## Race tests across all packages, measuring the binary's local dependency graph
+	@set -eo pipefail; \
+	packages=$$($(GO) list -deps -f '{{if .Module}}{{if .Module.Main}}{{.ImportPath}}{{end}}{{end}}' $(MAIN_PKG) | paste -sd, -); \
+	test -n "$$packages"; \
+	$(GO) test -race -count=1 -coverpkg="$$packages" -coverprofile="$(COVERPROFILE)" $(GOTEST_FLAGS) ./...
 
 lint: $(GOLANGCI_LINT_STAMP) ## golangci-lint run
 	$(GOLANGCI_LINT) run $(GOLANGCI_LINT_FLAGS)

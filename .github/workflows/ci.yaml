@@ -138,7 +138,10 @@ jobs:
         run: |
           total=$(go tool cover -func=cover.out | awk 'END { print $NF }')
           {
-            echo "### Coverage: $total"
+            echo "### Production statement coverage: $total"
+            echo
+            echo 'All Go test packages under -race, instrumenting local dependencies of cmd/dumbwaiter (including main) with -coverpkg.'
+            echo 'Baseline at 3cd870d: 86.8% with this method, 79.2% with the old per-package profile. Report only.'
             echo
             echo '<details><summary>By function</summary>'
             echo
