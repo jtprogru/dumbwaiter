@@ -119,6 +119,9 @@ ci: lint test-race ## Quick pre-push check: lint + race tests
 
 ci-full: fmt-check tidy-check lint test-race govulncheck check-configs manifests helm-lint check-network-policies compose-config obs-check ## Static checks + Go tests (monitoring E2E: obs-up obs-smoke)
 
+test-integration-s3: ## Verify signed reads and tenant isolation with a disposable RustFS server
+	GO="$(GO)" bash scripts/test-integration-s3.sh
+
 check-loadtest: ## Test k6 completion checks against a local slow upstream (k6 required)
 	REQUIRE_LOAD_TOOLS=1 $(GO) test -count=1 ./internal/loadtest
 
@@ -272,6 +275,6 @@ clean: ## Remove build artifacts
 
 .PHONY: help run build tidy fmt vet fmt-check tidy-check test test-race lint lint-fix govulncheck \
         check-configs ci ci-full set-version docker-build docker-push manifests diff deploy \
-        helm-lint check-network-policies check-loadtest compose-config tools clean \
+        helm-lint check-network-policies check-loadtest test-integration-s3 compose-config tools clean \
         obs-up obs-down obs-check obs-smoke obs-dashboards \
         obs-load-up obs-load-down obs-load-logs obs-load-check test-load test-load-smoke test-load-steady test-load-spike
