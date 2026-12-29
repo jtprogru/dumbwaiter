@@ -49,7 +49,7 @@ server:
     certificates: [{cert: "` + crtPath + `", key: "` + keyPath + `"}]
   shutdown_delay: 1ms
 s3: {endpoint: "` + upstream.URL + `", path_style: true}
-sites: [{hosts: [example.com], bucket: site}]
+sites: [{hosts: [example.com], bucket: site, headers: {X-Frame-Options: DENY}}]
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -81,6 +81,9 @@ sites: [{hosts: [example.com], bucket: site}]
 	t.Run("http redirects to https", func(t *testing.T) {
 		c := &http.Client{CheckRedirect: noRedirect}
 		res := do(t, c, http.MethodGet, "http://"+srv.HTTPAddr()+"/a?b=c")
+		if res.header.Get("X-Frame-Options") != "" {
+			t.Error("HTTP to HTTPS redirect inherited site headers")
+		}
 		if res.status != http.StatusMovedPermanently || res.header.Get("Location") != "https://example.com/a?b=c" {
 			t.Errorf("got %d Location=%q", res.status, res.header.Get("Location"))
 		}
@@ -89,6 +92,9 @@ sites: [{hosts: [example.com], bucket: site}]
 	t.Run("https uses http2 and advertises http3", func(t *testing.T) {
 		c := &http.Client{Transport: &http.Transport{TLSClientConfig: tlsConf, ForceAttemptHTTP2: true}}
 		res := do(t, c, http.MethodGet, "https://"+srv.HTTPSAddr()+"/")
+		if res.header.Get("X-Frame-Options") != "DENY" {
+			t.Error("missing configured site header on HTTPS response")
+		}
 		if res.status != http.StatusOK || res.body != "hello" {
 			t.Errorf("got %d %q", res.status, res.body)
 		}

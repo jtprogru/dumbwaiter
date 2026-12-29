@@ -138,6 +138,88 @@ func TestAdmissionLimits(t *testing.T) {
 	}
 }
 
+func TestServerErrorCacheControl(t *testing.T) {
+	const public = "public, max-age=3600"
+	for _, tc := range []struct {
+		name       string
+		upstream   int
+		wantStatus int
+		wantCache  string
+	}{
+		{"object", 200, 200, public},
+		{"missing", 404, 404, public},
+		{"transport error", 0, 502, "no-store"},
+		{"unexpected S3 status", 500, 502, "no-store"},
+		{"site limit", 200, 503, "no-store"},
+		{"global limit", 200, 503, "no-store"},
+		{"lookup timeout", 200, 504, "no-store"},
+	} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			t.Run(method+"/"+tc.name, func(t *testing.T) {
+				testSecurityPolicies(t, func(t *testing.T, security map[string]string) {
+					t.Helper()
+					synctest.Test(t, func(t *testing.T) {
+						store := storeFunc(func(ctx context.Context, _, _, _ string, _ http.Header) (*http.Response, error) {
+							if tc.upstream == 0 {
+								return nil, io.ErrUnexpectedEOF
+							}
+							if tc.name == "lookup timeout" {
+								<-ctx.Done()
+								return nil, ctx.Err()
+							}
+							return testResponse(tc.upstream, http.NoBody), nil
+						})
+						h := limitedHandler(store, metrics.New(), 1, 1)
+						s := h.sites["a.test"]
+						s.headers.Set("Cache-Control", public)
+						if tc.wantStatus >= 500 {
+							s.headers.Set("X-Content-Type-Options", "site-override")
+						}
+						objectHeaders := map[string]string{
+							"Content-Encoding": "gzip", "Content-Disposition": "attachment",
+							"Etag": `"object"`, "Expires": "Thu, 01 Jan 2037 00:00:00 GMT",
+							"Retry-After": "3600", "X-Extra": "site",
+						}
+						for k, v := range objectHeaders {
+							s.headers.Set(k, v)
+						}
+						for k, v := range security {
+							s.headers.Set(k, v)
+						}
+						switch tc.name {
+						case "site limit":
+							s.slots <- struct{}{}
+						case "global limit":
+							h.slots <- struct{}{}
+						}
+						resp := do(h, method, "http://a.test/", nil).Result()
+						defer resp.Body.Close()
+						checkSecurityHeaders(t, resp.Header, security)
+						got := resp.Header.Values("Cache-Control")
+						if resp.StatusCode != tc.wantStatus || len(got) != 1 || got[0] != tc.wantCache {
+							t.Errorf("status=%d Cache-Control=%q, want %d %q", resp.StatusCode, got, tc.wantStatus, tc.wantCache)
+						}
+						if tc.wantStatus < 500 {
+							return
+						}
+						if tc.wantStatus == http.StatusServiceUnavailable {
+							if resp.Header.Get("Retry-After") != "1" {
+								t.Error("missing Retry-After: 1")
+							}
+							delete(objectHeaders, "Retry-After")
+						}
+						for k := range objectHeaders {
+							if resp.Header.Values(k) != nil {
+								t.Errorf("unexpected %s on server error", k)
+							}
+						}
+					})
+				})
+			})
+		}
+	}
+}
+
 func TestConcurrentAdmission(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const clients, limit = 64, 4

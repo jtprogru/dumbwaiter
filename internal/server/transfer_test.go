@@ -108,6 +108,11 @@ func TestTruncatedResponseAbortsEveryProtocol(t *testing.T) {
 
 func transferServer(t *testing.T, upstream string) (*Server, *metrics.Metrics, *tls.Config) {
 	t.Helper()
+	return transferServerWithSite(t, upstream, "{hosts: [example.com], bucket: site}")
+}
+
+func transferServerWithSite(t *testing.T, upstream, site string) (*Server, *metrics.Metrics, *tls.Config) {
+	t.Helper()
 	crtPath, keyPath, cert := testcert.Write(t, t.TempDir(), "tls", "example.com")
 	cfg, err := config.Parse([]byte(`
 server:
@@ -120,7 +125,8 @@ server:
   write_idle_timeout: 100ms
   shutdown_delay: 1ms
 s3: {endpoint: "` + upstream + `", path_style: true}
-sites: [{hosts: [example.com], bucket: site}]
+sites:
+  - ` + site + `
 `))
 	if err != nil {
 		t.Fatal(err)
