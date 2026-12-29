@@ -120,7 +120,7 @@ check-configs: build ## Validate every committed YAML config
 
 ci: lint test-race ## Quick pre-push check: lint + race tests
 
-ci-full: fmt-check tidy-check lint test-race govulncheck check-configs manifests helm-lint check-network-policies compose-config obs-check ## Static checks + Go tests (monitoring E2E: obs-up obs-smoke)
+ci-full: fmt-check tidy-check lint test-race govulncheck check-configs manifests helm-lint check-security compose-config obs-check ## Static checks + Go tests (monitoring E2E: obs-up obs-smoke)
 
 test-integration-s3: ## Verify signed reads and tenant isolation with a disposable RustFS server
 	GO="$(GO)" bash scripts/test-integration-s3.sh
@@ -129,7 +129,12 @@ check-loadtest: ## Test k6 completion checks against a local slow upstream (k6 r
 	REQUIRE_LOAD_TOOLS=1 $(GO) test -count=1 ./internal/loadtest
 
 check-network-policies: ## Assert admin isolation and HTTP/3 access in rendered policies (helm + kubectl required)
-	REQUIRE_DEPLOY_TOOLS=1 $(GO) test -count=1 ./internal/deploytest
+	@set -o pipefail; REQUIRE_DEPLOY_TOOLS=1 $(GO) test -count=1 -json ./internal/deploytest | python3 scripts/security_gate.py deploy
+
+check-security: check-network-policies ## Run required security scenarios independently of coverage
+	python3 -B scripts/test_security_gate.py
+	@set -eo pipefail; filter=$$(python3 scripts/security_gate.py filter); \
+	$(GO) test -race -count=1 -json -run "$$filter" ./... | python3 scripts/security_gate.py go
 
 # --- release ----------------------------------------------------------------
 
@@ -278,6 +283,6 @@ clean: ## Remove build artifacts
 
 .PHONY: help run build tidy fmt vet fmt-check tidy-check test test-race lint lint-fix govulncheck \
         check-configs ci ci-full set-version docker-build docker-push manifests diff deploy \
-        helm-lint check-network-policies check-loadtest test-integration-s3 compose-config tools clean \
+        helm-lint check-network-policies check-security check-loadtest test-integration-s3 compose-config tools clean \
         obs-up obs-down obs-check obs-smoke obs-dashboards \
         obs-load-up obs-load-down obs-load-logs obs-load-check test-load test-load-smoke test-load-steady test-load-spike

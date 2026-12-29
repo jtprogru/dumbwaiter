@@ -466,6 +466,7 @@ go tool cover -func=cover.out
 ```bash
 make build          # бинарник в ./dist
 make ci             # golangci-lint + тесты с -race, перед push
+make check-security # обязательные сценарии без проверки покрытия (Python 3, Helm, kubectl)
 make ci-full        # плюс gofmt, go mod tidy, govulncheck, проверка всех конфигов, рендер overlay-ев, helm-lint и compose-config
 make helm-lint      # helm lint чарта и dumbwaiter -check для конфига, который он рендерит
 make compose-config # docker compose config для обоих вариантов

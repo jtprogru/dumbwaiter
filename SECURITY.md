@@ -28,6 +28,22 @@ Out of scope:
 - vulnerabilities in dependencies that the code does not reach, as reported by `govulncheck`;
 - load that a CDN or rate limiter in front of the proxy is expected to absorb.
 
+## Security contracts
+
+Run `make check-security` with Go, Python 3, Helm and kubectl. The CI job **Security contracts** is independent of coverage. After the first successful run, the repository owner can require that check in branch protection. The workflow does not change repository settings.
+
+`scripts/security_gate.py` lists required package/test pairs. The check requires explicit passes in `go test -json`, rejects skips (including subtests), and propagates command failures. `make check-network-policies` requires both render tools. To diagnose a failure, run the named test with `go test -v -count=1 -run '^TestName$' ./internal/package` (set `REQUIRE_DEPLOY_TOOLS=1` for `./internal/deploytest`). Use only synthetic fixtures and review diagnostics privately.
+
+| Contract | Representative tests in Security contracts |
+| --- | --- |
+| Host, methods and site isolation (SEC-03) | `TestServe/unknown_host`, `TestServe/post_rejected`, `TestSiteIsolation` |
+| Response policy, credentials and config (SEC-01, SEC-02, SEC-05, TEST-04) | `TestGeneratedResponseHeaders`, `TestResponseHeadersOverHTTP`, `TestCredentialExpansion`, `TestHeaderSyntax`, `TestCLIStartup` |
+| S3 boundaries, masking and logs (SEC-04a, SEC-04b) | `TestS3HeaderBoundaries`, `TestClientDoesNotFollowRedirects`, `TestAccessDeniedMeansNotFound`, `TestSecretsStayPrivate` |
+| Admission, timeouts and transfers (TEST-03) | `TestAdmissionLimits`, `TestLookupBudgetAcrossFallbacks`, `TestTruncatedResponseAbortsEveryProtocol`, `TestShutdownDuringTransfer` |
+| TLS and admin isolation (SEC-06, SEC-07) | `TestWatchRotation`, `TestAdminBoundaryFixtures`, `TestHelmNetworkPolicy`, `TestKustomizeNetworkPolicy` |
+
+The race-test matrix runs the fuzz seeds (TEST-01); extended fuzzing is manual. `S3 compatibility (RustFS)` runs separately (TEST-02). Neither replaces govulncheck, CodeQL, zizmor or dependency review.
+
 ## Known limitations
 
 - The pinned `quic-go` version has no `Server.ReadHeaderTimeout` option. This alone is not evidence of a vulnerability. `h3_max_incoming_streams` is a per-connection limit; assess HTTP/3 connection and incomplete-stream resource use in deployment load tests. Do not assume QUIC PING frames reset the HTTP/3 application idle timeout.
