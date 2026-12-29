@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
 **dumbwaiter 0.4.0** добавляет локальный стенд мониторинга и нагрузочные профили k6. Прокси строже проверяет конфигурацию и больше не отдаёт временные ошибки с длительным сроком кэширования сайта.
 
 ### Безопасность
@@ -25,7 +27,7 @@
 
 ### Добавлено
 
-- В архивы с бинарниками включён `CHANGELOG.md` с историей выпусков и инструкциями по обновлению с первой версии.
+- В архивы с бинарниками включён `CHANGELOG.md` с историей выпусков и инструкциями по обновлению с первой версии. В Helm, Kustomize и Compose закреплена версия `0.4.0`. [PR #31](https://github.com/jtprogru/dumbwaiter/pull/31) (`3581932`, `1537d12`)
 - **Локальный мониторинг** в `deploy/monitoring`: vmagent собирает метрики в VictoriaMetrics, Vector отправляет логи в VictoriaLogs, vmalert вычисляет правила без рассылки уведомлений. Blackbox-проверка сверяет статус и содержимое `/probe.txt` через прокси. Вместо внешнего бакета используется nginx с тестовыми файлами, поэтому стенду не нужны ключи S3. Запуск — `make obs-up`, проверка — `make obs-smoke`, остановка — `make obs-down`. (`76d26e4`)
 - Grafana на `localhost:3333` автоматически получает источники данных и шесть дашбордов: обзор HTTP, S3, runtime/TLS, логи, состояние мониторинга и k6. Добавлены генератор JSON, [инструкция по стенду](https://github.com/jtprogru/dumbwaiter/tree/1d6eb705d1344f09436ff146238fda4721010f6f/deploy/monitoring) и аудит метрик с пояснениями о пропущенных рядах и границах измерений. (`1e84f75`, `b1dbe4f`)
 - **Нагрузка k6** на локальный стенд: `make test-load` с профилями `smoke`, `steady`, `spike` и настройкой `LOAD_TIME_SCALE`. Отдельная команда `make obs-load-up` запускает 72-часовой профиль с волнами от 10 до 200 запросов/с. Обычный `obs-up` нагрузку не создаёт. CI проверяет профили, передачу гистограмм, запросы дашбордов, метрики, логи и правила оповещения. [PR #13](https://github.com/jtprogru/dumbwaiter/pull/13) (`8e92472`, `793d466`, `1d6eb70`)
@@ -116,7 +118,8 @@
 - Настроены CodeQL, govulncheck, zizmor, Dependency Review и OpenSSF Scorecard. (`3c2653e`, `1a7a931`)
 - Базовые образы закреплены по digest. Добавлена политика безопасности с порядком сообщения об уязвимостях. [PR #2](https://github.com/jtprogru/dumbwaiter/pull/2) (`df63a06`, `9a143fa`, `7662cb7`)
 
-[Unreleased]: https://github.com/jtprogru/dumbwaiter/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/jtprogru/dumbwaiter/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/jtprogru/dumbwaiter/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/jtprogru/dumbwaiter/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jtprogru/dumbwaiter/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/jtprogru/dumbwaiter/commits/v0.1.0
