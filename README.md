@@ -415,6 +415,20 @@ dumbwaiter_tls_certificate_expiration_timestamp_seconds - time() < 14 * 86400
 sum by (bucket) (rate(dumbwaiter_s3_access_denied_masked_total[5m])) > 0
 ```
 
+## Fuzz-тесты
+
+Начальный набор примеров выполняется в `go test ./...`. Для расширенной проверки запускай каждую цель отдельно, вне быстрого PR job:
+
+```bash
+go test ./internal/config  -run '^$' -fuzz '^FuzzNormalizeHost$' -fuzztime=30s
+go test ./internal/config  -run '^$' -fuzz '^FuzzParseConfig$'   -fuzztime=30s
+go test ./internal/proxy   -run '^$' -fuzz '^FuzzSitePath$'      -fuzztime=30s
+go test ./internal/s3      -run '^$' -fuzz '^FuzzObjectURL$'     -fuzztime=30s
+go test ./internal/metrics -run '^$' -fuzz '^FuzzSeriesLabel$'   -fuzztime=30s
+```
+
+Цели не запускают сервис и не обращаются к S3. Для YAML разрешена только синтетическая переменная `DUMBWAITER_FUZZ_BUCKET`. Перед добавлением регрессии из `testdata/fuzz` в Git проверь, что пример не содержит чувствительных данных.
+
 ## Сборка
 
 `make` без аргументов показывает все цели. Основные:
