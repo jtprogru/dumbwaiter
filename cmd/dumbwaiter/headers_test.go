@@ -11,12 +11,18 @@ import (
 	"time"
 )
 
-func TestHeaderValidationBeforeListen(t *testing.T) {
-	dir := t.TempDir()
-	binary := filepath.Join(dir, "dumbwaiter")
+func buildBinary(t *testing.T) string {
+	t.Helper()
+	binary := filepath.Join(t.TempDir(), "dumbwaiter")
 	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v: %s", err, out)
 	}
+	return binary
+}
+
+func TestHeaderValidationBeforeListen(t *testing.T) {
+	dir := t.TempDir()
+	binary := buildBinary(t)
 	// The deliberately invalid listener catches any attempt to bind before validation.
 	const config = `server: {admin: {addr: "invalid-listener"}}
 s3: {endpoint: "http://127.0.0.1:1"}
