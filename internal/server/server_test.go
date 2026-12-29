@@ -138,11 +138,7 @@ sites: [{hosts: [example.com], bucket: site, headers: {X-Frame-Options: DENY}}]
 	})
 
 	t.Run("metrics", func(t *testing.T) {
-		res := do(t, http.DefaultClient, http.MethodGet, "http://"+srv.AdminAddr()+"/metrics")
-		if res.status != http.StatusOK {
-			t.Fatalf("status = %d", res.status)
-		}
-		for _, want := range []string{
+		want := []string{
 			`dumbwaiter_http_requests_total{listener="http",proto="HTTP/1",host="example.com",method="GET",code="301"} 1`,
 			`dumbwaiter_http_requests_total{listener="https",proto="HTTP/2",host="example.com",method="GET",code="200"} 1`,
 			`dumbwaiter_http_requests_total{listener="http3",proto="HTTP/3",host="example.com",method="GET",code="200"} 1`,
@@ -157,13 +153,31 @@ sites: [{hosts: [example.com], bucket: site, headers: {X-Frame-Options: DENY}}]
 			`dumbwaiter_tls_certificate_reload_errors_total 0`,
 			`dumbwaiter_build_info{version="test",goversion="` + runtime.Version() + `"} 1`,
 			"\ngo_goroutines ",
-		} {
-			if !strings.Contains(res.body, want) {
-				t.Errorf("metrics lack %s", want)
-			}
 		}
-		if strings.Contains(res.body, "scanner.test") {
-			t.Error("a host from the request leaked into labels")
+		// Clients can receive the flushed response before observe records its metrics.
+		client := &http.Client{Timeout: time.Second}
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			res := do(t, client, http.MethodGet, "http://"+srv.AdminAddr()+"/metrics")
+			if res.status != http.StatusOK {
+				t.Fatalf("status = %d", res.status)
+			}
+			if strings.Contains(res.body, "scanner.test") {
+				t.Fatal("a host from the request leaked into labels")
+			}
+			var missing []string
+			for _, metric := range want {
+				if !strings.Contains(res.body, metric) {
+					missing = append(missing, metric)
+				}
+			}
+			if len(missing) == 0 {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("metrics lack %s", strings.Join(missing, ", "))
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
 	})
 
