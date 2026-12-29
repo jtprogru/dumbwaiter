@@ -2,41 +2,19 @@
 package deploytest
 
 import (
+	"cmp"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"go.yaml.in/yaml/v3"
 )
-
-//nolint:tagliatelle // Kubernetes API field names use camelCase.
-type policy struct {
-	Kind string `yaml:"kind"`
-	Spec struct {
-		PodSelector struct {
-			MatchLabels map[string]string `yaml:"matchLabels"`
-		} `yaml:"podSelector"`
-		PolicyTypes []string      `yaml:"policyTypes"`
-		Ingress     []ingressRule `yaml:"ingress"`
-	} `yaml:"spec"`
-}
-
-//nolint:tagliatelle // Kubernetes API field names use camelCase.
-type ingressRule struct {
-	Ports []struct {
-		Port     int    `yaml:"port"`
-		Protocol string `yaml:"protocol"`
-	} `yaml:"ports"`
-	From []struct {
-		NamespaceSelector struct {
-			MatchLabels map[string]string `yaml:"matchLabels"`
-		} `yaml:"namespaceSelector"`
-	} `yaml:"from"`
-}
 
 func render(t *testing.T, tool string, args ...string) string {
 	t.Helper()
@@ -56,95 +34,274 @@ func render(t *testing.T, tool string, args ...string) string {
 	return string(out)
 }
 
-func findPolicy(t *testing.T, manifest string) *policy {
-	t.Helper()
+// Only the Kubernetes subset used by this chart and the overlays is supported.
+//
+//nolint:tagliatelle // Kubernetes API field names.
+type selector struct {
+	Labels map[string]string `yaml:"matchLabels"`
+	Other  map[string]any    `yaml:",inline"`
+}
+
+func (s selector) matches(labels map[string]string) bool {
+	for k, v := range s.Labels {
+		if got, ok := labels[k]; !ok || got != v {
+			return false
+		}
+	}
+	return true
+}
+
+//nolint:tagliatelle // Kubernetes API field names.
+type peer struct {
+	Namespace *selector      `yaml:"namespaceSelector"`
+	Pod       *selector      `yaml:"podSelector"`
+	Other     map[string]any `yaml:",inline"`
+}
+
+func monitoring() peer {
+	return peer{Namespace: &selector{Labels: map[string]string{"kubernetes.io/metadata.name": "monitoring"}}}
+}
+
+func scraper() peer {
+	p := monitoring()
+	p.Pod = &selector{Labels: map[string]string{"app": "scraper"}}
+	return p
+}
+
+//nolint:tagliatelle // Kubernetes API field names.
+type resource struct {
+	Kind     string
+	Metadata struct{ Namespace string }
+	Spec     struct {
+		Template struct {
+			Metadata struct{ Labels map[string]string }
+			Spec     struct {
+				Containers []struct {
+					Ports []struct {
+						Name, Protocol string
+						Number         int `yaml:"containerPort"`
+					}
+				}
+			}
+		}
+		Selector yaml.Node
+		Ports    []struct {
+			Port     int
+			Protocol string
+			Target   any `yaml:"targetPort"`
+		}
+		PodSelector selector `yaml:"podSelector"`
+		PolicyTypes []string `yaml:"policyTypes"`
+		Ingress     []struct {
+			From  []peer
+			Ports []struct {
+				Port     any
+				Protocol string
+				Other    map[string]any `yaml:",inline"`
+			}
+		}
+	}
+}
+
+type boundary struct {
+	admin, https int
+	sources      []peer
+	udp, split   bool
+	disabled     bool
+}
+
+func checkRender(manifest string, want boundary) error {
 	dec := yaml.NewDecoder(strings.NewReader(manifest))
+	var deployment *resource
+	var policies, services []resource
 	for {
-		// Decode the kind before the typed policy: other resources can have
-		// fields such as spec.ports.port with different representations.
 		var doc yaml.Node
 		if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
-			return nil
+			break
 		} else if err != nil {
-			t.Fatal(err)
+			return err
 		}
 		var header struct{ Kind string }
 		if err := doc.Decode(&header); err != nil {
-			t.Fatal(err)
+			return err
 		}
-		if header.Kind != "NetworkPolicy" {
+		if header.Kind != "Deployment" && header.Kind != "NetworkPolicy" && header.Kind != "Service" {
 			continue
 		}
-		var p policy
-		if err := doc.Decode(&p); err != nil {
-			t.Fatal(err)
+		var r resource
+		if err := doc.Decode(&r); err != nil {
+			return err
 		}
-		return &p
-	}
-}
-
-func checkPolicy(t *testing.T, p *policy, adminPort, httpsPort int, adminNamespace string, wantUDP bool) {
-	t.Helper()
-	if p == nil || !slices.Contains(p.Spec.PolicyTypes, "Ingress") || len(p.Spec.PodSelector.MatchLabels) == 0 {
-		t.Fatal("missing ingress policy or workload selector")
-	}
-	adminRules, udpRules := 0, 0
-	for _, rule := range p.Spec.Ingress {
-		if len(rule.Ports) == 0 {
-			t.Fatal("rule without port restrictions could open admin")
+		switch r.Kind {
+		case "Deployment":
+			if deployment != nil {
+				return errors.New("unsupported multiple deployments")
+			}
+			deployment = &r
+		case "Service":
+			services = append(services, r)
+		case "NetworkPolicy":
+			policies = append(policies, r)
 		}
-		for _, port := range rule.Ports {
-			if port.Port == adminPort && port.Protocol == "TCP" {
-				adminRules++
-				if adminNamespace == "" || len(rule.From) != 1 || rule.From[0].NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != adminNamespace {
-					t.Fatalf("admin rule is not limited to expected namespace %q: %+v", adminNamespace, rule)
+	}
+	if deployment == nil || len(deployment.Spec.Template.Metadata.Labels) == 0 {
+		return errors.New("missing workload labels")
+	}
+	labels := deployment.Spec.Template.Metadata.Labels
+	names := map[string]int{}
+	for _, c := range deployment.Spec.Template.Spec.Containers {
+		for _, p := range c.Ports {
+			if p.Name != "" {
+				key := p.Name + "/" + cmp.Or(p.Protocol, "TCP")
+				if names[key] != 0 {
+					return fmt.Errorf("ambiguous port %s", key)
+				}
+				names[key] = p.Number
+			}
+		}
+	}
+	if names["admin/TCP"] != want.admin || names["https/TCP"] == want.admin || names["http/TCP"] == want.admin {
+		return errors.New("unexpected admin port or public port collision")
+	}
+	resolve := func(port any, protocol string) (int, error) {
+		switch v := port.(type) {
+		case int:
+			return v, nil
+		case string:
+			if n := names[v+"/"+protocol]; n != 0 {
+				return n, nil
+			}
+		}
+		return 0, fmt.Errorf("unknown port %v/%s", port, protocol)
+	}
+	var public, udpService, split bool
+	for _, svc := range services {
+		var sel selector
+		if err := svc.Spec.Selector.Decode(&sel.Labels); err != nil {
+			return err
+		}
+		if svc.Metadata.Namespace != deployment.Metadata.Namespace || len(sel.Labels) == 0 || !sel.matches(labels) {
+			continue
+		}
+		for _, p := range svc.Spec.Ports {
+			protocol := cmp.Or(p.Protocol, "TCP")
+			if p.Target == nil {
+				p.Target = p.Port
+			}
+			n, err := resolve(p.Target, protocol)
+			if err != nil {
+				return err
+			}
+			if n == want.admin && protocol == "TCP" {
+				return errors.New("public service targets admin")
+			}
+			public = true
+			if protocol == "UDP" {
+				if n != want.https {
+					return errors.New("wrong UDP target")
+				}
+				udpService, split = true, len(svc.Spec.Ports) == 1
+			}
+		}
+	}
+	if !public || udpService != want.udp || split != want.split {
+		return errors.New("unexpected public services or HTTP/3 targets")
+	}
+	if want.disabled {
+		if len(policies) > 0 {
+			return errors.New("disabled policy was rendered")
+		}
+		return nil
+	}
+	var selected, udp bool
+	seen := make([]bool, len(want.sources))
+	for _, policy := range policies {
+		p := policy.Spec
+		if policy.Metadata.Namespace != deployment.Metadata.Namespace || len(p.PolicyTypes) != 0 && !slices.Contains(p.PolicyTypes, "Ingress") || !p.PodSelector.matches(labels) {
+			continue
+		}
+		if len(p.PodSelector.Other) != 0 {
+			return errors.New("unsupported pod selector")
+		}
+		selected = true
+		for _, rule := range p.Ingress {
+			admin, h3 := len(rule.Ports) == 0, len(rule.Ports) == 0
+			for _, port := range rule.Ports {
+				if len(port.Other) > 0 {
+					return errors.New("unsupported policy port")
+				}
+				proto := cmp.Or(port.Protocol, "TCP")
+				var n int
+				if port.Port != nil {
+					var err error
+					n, err = resolve(port.Port, proto)
+					if err != nil {
+						return err
+					}
+				}
+				admin = admin || proto == "TCP" && (port.Port == nil || n == want.admin)
+				h3 = h3 || proto == "UDP" && (port.Port == nil || n == want.https)
+			}
+			if admin {
+				if len(rule.From) == 0 {
+					return errors.New("admin reachable from any source")
+				}
+				for _, src := range rule.From {
+					idx := slices.IndexFunc(want.sources, func(p peer) bool { return reflect.DeepEqual(p, src) })
+					if idx < 0 {
+						return errors.New("unexpected or unsupported admin sources")
+					}
+					seen[idx] = true
 				}
 			}
-			if port.Port == httpsPort && port.Protocol == "UDP" {
-				udpRules++
+			if h3 && (len(rule.From) == 0 || !want.udp) {
+				udp = true
 			}
 		}
 	}
-	if (adminRules == 1) != (adminNamespace != "") || adminRules > 1 {
-		t.Fatalf("unexpected admin rules: %d for namespace %q", adminRules, adminNamespace)
+	if !selected {
+		return errors.New("no ingress policy selects the deployment")
 	}
-	if (udpRules == 1) != wantUDP || udpRules > 1 {
-		t.Fatalf("UDP rules = %d, want enabled=%v", udpRules, wantUDP)
+	if slices.Contains(seen, false) || udp != want.udp {
+		return errors.New("missing admin sources or unexpected HTTP/3 policy")
 	}
+	return nil
 }
 
 func TestHelmNetworkPolicy(t *testing.T) {
-	for _, tt := range []struct {
-		name, namespace string
-		args            []string
-		udp             bool
-		admin, https    int
+	const chart = "deploy/helm/dumbwaiter"
+	for _, tc := range []struct {
+		name string
+		args []string
+		want boundary
 	}{
-		{name: "default denies admin", admin: 9090, https: 8443},
-		{name: "http3 enabled", args: []string{"--set", "tls.enabled=true"}, udp: true, admin: 9090, https: 8443},
-		{name: "http3 disabled", args: []string{"--set", "tls.enabled=true,tls.http3=false"}, admin: 9090, https: 8443},
-		{name: "explicit scraper", args: []string{"-f", "deploy/helm/dumbwaiter/ci/networkpolicy-values.yaml"}, namespace: "monitoring", udp: true, admin: 9090, https: 8443},
-		{name: "custom ports", args: []string{"--set", "tls.enabled=true,containerPorts.admin=9191,containerPorts.https=9443"}, udp: true, admin: 9191, https: 9443},
+		{"default denies admin", nil, boundary{}},
+		{"http3 enabled", []string{"--set", "tls.enabled=true"}, boundary{udp: true}},
+		{"split UDP", []string{"--set", "tls.enabled=true,tls.service.separateUDP=true"}, boundary{udp: true, split: true}},
+		{"http3 disabled", []string{"--set", "tls.enabled=true,tls.http3=false"}, boundary{}},
+		{"monitoring", []string{"-f", chart + "/ci/networkpolicy-values.yaml"}, boundary{sources: []peer{monitoring()}, udp: true}},
+		{"scraper", []string{"--set-json", `networkPolicy.metricsFrom=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"monitoring"}},"podSelector":{"matchLabels":{"app":"scraper"}}}]`}, boundary{sources: []peer{scraper()}}},
+		{"custom ports", []string{"--set", "tls.enabled=true,containerPorts.admin=9191,containerPorts.https=9443"}, boundary{admin: 9191, https: 9443, udp: true}},
+		{"explicit opt out", []string{"--set", "networkPolicy.enabled=false"}, boundary{disabled: true}},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			args := append([]string{"template", "security-test", "deploy/helm/dumbwaiter"}, tt.args...)
-			p := findPolicy(t, render(t, "helm", args...))
-			checkPolicy(t, p, tt.admin, tt.https, tt.namespace, tt.udp)
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"template", "security-test", chart}, tc.args...)
+			want := tc.want
+			want.admin, want.https = cmp.Or(want.admin, 9090), cmp.Or(want.https, 8443)
+			if err := checkRender(render(t, "helm", args...), want); err != nil {
+				t.Fatal(err)
+			}
 		})
 	}
-	t.Run("explicit opt out", func(t *testing.T) {
-		manifest := render(t, "helm", "template", "security-test", "deploy/helm/dumbwaiter", "--set", "networkPolicy.enabled=false")
-		if findPolicy(t, manifest) != nil {
-			t.Fatal("disabled policy was rendered")
-		}
-	})
 }
 
 func TestKustomizeNetworkPolicy(t *testing.T) {
 	for _, overlay := range []string{"ingress", "gateway", "tls"} {
 		t.Run(overlay, func(t *testing.T) {
-			p := findPolicy(t, render(t, "kubectl", "kustomize", "deploy/kubernetes/overlays/"+overlay))
-			checkPolicy(t, p, 9090, 8443, "monitoring", overlay == "tls")
+			want := boundary{admin: 9090, https: 8443, sources: []peer{monitoring()}, udp: overlay == "tls"}
+			if err := checkRender(render(t, "kubectl", "kustomize", "deploy/kubernetes/overlays/"+overlay), want); err != nil {
+				t.Fatal(err)
+			}
 		})
 	}
 }

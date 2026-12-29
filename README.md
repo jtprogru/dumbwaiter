@@ -177,7 +177,7 @@ networkPolicy:
           app.kubernetes.io/name: vmagent
 ```
 
-Оба selector в одном элементе применяются одновременно: это pod'ы с указанным label в namespace `monitoring`. Подставь реальные labels scraper. Публичные порты разрешены для всех источников; UDP разрешён только при включённых TLS и HTTP/3. Нужен CNI с поддержкой NetworkPolicy. Другие разрешающие политики складываются с этой — проверь, нет ли отдельного allow-all. `make check-network-policies` проверяет render Helm и Kustomize, фактический доступ нужно дополнительно проверить в кластере.
+Оба selector в одном элементе применяются одновременно: это pod'ы с указанным label в namespace `monitoring`. Подставь реальные labels scraper. Публичные порты разрешены для всех источников; UDP разрешён только при включённых TLS и HTTP/3. Нужен CNI с поддержкой NetworkPolicy. Другие разрешающие политики складываются с этой — проверь, нет ли отдельного allow-all. `make check-network-policies` сверяет labels Deployment, объединение ingress-правил всех применимых NetworkPolicy и `targetPort` публичных Service в одном рендере Helm или Kustomize. Это не проверка работы CNI. На разрешённом тестовом стенде проверь `/metrics` по Pod IP: scraper из allowlist должен получить `200`, обычный pod — не установить соединение. Убедись, что readiness и liveness probes проходят.
 
 ### kustomize
 
