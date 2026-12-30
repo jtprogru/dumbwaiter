@@ -45,6 +45,37 @@ jobs:
           go-version: stable
       - run: make test-integration-s3
 
+  cni:
+    name: Pod isolation (kind + Cilium)
+    # Independent check, not a dependency of the tag release workflow.
+    if: github.ref_type != 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Install kind and kubectl
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/kubernetes-sigs/kind/releases/download/v0.31.0/kind-linux-amd64 -o kind
+          curl -fsSL --retry 3 https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl -o kubectl
+          echo 'eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa  kind' | sha256sum -c -
+          echo 'a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989  kubectl' | sha256sum -c -
+          chmod +x kind kubectl
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Verify the matrix and its sensitivity to additional ingress
+        run: |
+          echo '### Pod isolation (disposable kind, not the target CNI)' >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          make test-integration-cni | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
   monitoring:
     name: Local monitoring integration
     runs-on: ubuntu-latest
