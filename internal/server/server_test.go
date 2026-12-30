@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -152,10 +153,9 @@ sites: [{hosts: [example.com], bucket: site, headers: {X-Frame-Options: DENY}}]
 			`dumbwaiter_tls_certificate_expiration_timestamp_seconds{cert="` + crtPath + `"} ` + strconv.FormatInt(cert.NotAfter.Unix(), 10),
 			`dumbwaiter_tls_certificate_reload_errors_total 0`,
 			`dumbwaiter_build_info{version="test",goversion="` + runtime.Version() + `"} 1`,
-			"\ngo_goroutines ",
 		}
 		// Clients can receive the flushed response before observe records its metrics.
-		client := &http.Client{Timeout: time.Second}
+		client := &http.Client{Timeout: time.Second, CheckRedirect: noRedirect}
 		deadline := time.Now().Add(5 * time.Second)
 		for {
 			res := do(t, client, http.MethodGet, "http://"+srv.AdminAddr()+"/metrics")
@@ -165,17 +165,15 @@ sites: [{hosts: [example.com], bucket: site, headers: {X-Frame-Options: DENY}}]
 			if strings.Contains(res.body, "scanner.test") {
 				t.Fatal("a host from the request leaked into labels")
 			}
-			var missing []string
-			for _, metric := range want {
-				if !strings.Contains(res.body, metric) {
-					missing = append(missing, metric)
-				}
+			missing, related := metricDiff(res.body, want)
+			if !strings.Contains(res.body, "\ngo_goroutines ") {
+				missing = append(missing, "go_goroutines")
 			}
 			if len(missing) == 0 {
 				return
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("metrics lack %s", strings.Join(missing, ", "))
+				t.Fatalf("missing metrics:\n%s\nrelated lines in last scrape:\n%s", strings.Join(missing, "\n"), strings.Join(related, "\n"))
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
@@ -189,6 +187,48 @@ sites: [{hosts: [example.com], bucket: site, headers: {X-Frame-Options: DENY}}]
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Run did not stop")
+	}
+}
+
+func metricDiff(body string, want []string) (missing, related []string) {
+	lines := strings.Split(body, "\n")
+	for _, metric := range want {
+		if !slices.Contains(lines, metric) {
+			missing = append(missing, metric)
+		}
+	}
+	if len(missing) == 0 {
+		return nil, nil
+	}
+
+	// Include the whole metric family so a wrong label is visible too.
+	name := func(line string) string {
+		if i := strings.IndexAny(line, "{ "); i >= 0 {
+			return line[:i]
+		}
+		return line
+	}
+	families := make(map[string]bool)
+	for _, metric := range missing {
+		families[name(metric)] = true
+	}
+	for _, line := range lines {
+		if families[name(line)] {
+			related = append(related, line)
+		}
+	}
+	return missing, related
+}
+
+func TestMetricDiff(t *testing.T) {
+	want := []string{`requests{code="404"} 1`, "errors 0", "absent 1"}
+	body := "requests{code=\"404\"} 10\nrequests{code=\"200\"} 1\nerrors 0\nrequests_other 1\n"
+	missing, related := metricDiff(body, want)
+	if !slices.Equal(missing, []string{want[0], want[2]}) {
+		t.Errorf("missing = %q", missing)
+	}
+	if !slices.Equal(related, []string{`requests{code="404"} 10`, `requests{code="200"} 1`}) {
+		t.Errorf("related = %q", related)
 	}
 }
 
