@@ -100,13 +100,11 @@ func New(ctx context.Context, cfg *config.Config, sites Sites, m *metrics.Metric
 			s.h3Srv = &http3.Server{
 				Handler: observed("http3", sites),
 				// Serve sets the h3 ALPN itself. QUIC enforces TLS 1.3.
-				TLSConfig:   tlsConf.Clone(),
-				Port:        https.PublicPort,
-				IdleTimeout: sc.IdleTimeout,
-				Logger:      log,
-				// quic-go has no ReadHeaderTimeout: a client may open a stream
-				// and never finish its HEADERS frame, so the connection
-				// settings are the only bound on that phase.
+				TLSConfig:         tlsConf.Clone(),
+				Port:              https.PublicPort,
+				ReadHeaderTimeout: sc.ReadHeaderTimeout,
+				IdleTimeout:       sc.IdleTimeout,
+				Logger:            log,
 				QUICConfig: &quic.Config{
 					HandshakeIdleTimeout: https.H3HandshakeIdleTimeout,
 					MaxIdleTimeout:       https.H3IdleTimeout,
