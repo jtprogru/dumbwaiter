@@ -2,7 +2,7 @@
 
 [English](kubernetes.md) · Русский
 
-[Документация](README.ru.md) · [Helm](#helm) · [Kustomize](#kustomize) · [Проверка изоляции admin-порта](cni.ru.md)
+[Документация](README.ru.md) · [Helm](#helm) · [Kustomize](#kustomize) · [Сертификаты S3](#доверенные-ca-для-s3) · [Проверка изоляции admin-порта](cni.ru.md)
 
 Оба варианта поддерживают Gateway API, Ingress и TLS в самом прокси. Команды ниже предполагают, что namespace `web` уже создан. До применения манифестов проверь `kubectl config current-context`.
 
@@ -110,6 +110,62 @@ Client-side apply сливает порты Service по номеру и тер�
 Вместо прямого вызова `kubectl` можно сначала посмотреть изменения через `make diff OVERLAY=tls NAMESPACE=web`, а затем применить их через `make deploy OVERLAY=tls NAMESPACE=web`.
 
 Конфиг монтируется из ConfigMap с хешем в имени, поэтому при изменении конфига Kubernetes заменяет Pod. Прокси читает конфиг только при запуске.
+
+## Доверенные CA для S3
+
+Если сертификат хранилища выдал частный центр сертификации (CA), смонтируй сертификаты CA при запуске. Пересобирать образ не нужно. Настройка влияет на исходящие HTTPS-соединения со **всеми** хранилищами S3, а не на сертификаты, которые прокси отдаёт клиентам. В `ca.pem` положи только доверенные сертификаты CA в формате PEM, без закрытых ключей. Создай или обнови ConfigMap в том же namespace, где работает dumbwaiter:
+
+```bash
+kubectl -n web create configmap dumbwaiter-ca --from-file=ca.pem \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+
+**Helm:** добавь эти записи в `my-values.yaml` и выполни команду `helm upgrade` из раздела выше:
+
+```yaml
+extraEnv:
+  - name: SSL_CERT_FILE
+    value: /etc/custom-ca/ca.pem
+extraVolumes:
+  - name: custom-ca
+    configMap:
+      name: dumbwaiter-ca
+extraVolumeMounts:
+  - name: custom-ca
+    mountPath: /etc/custom-ca
+    readOnly: true
+```
+
+**Kustomize:** добавь патч в список `patches` в `kustomization.yaml` выбранного overlay. Сохрани существующие патчи и повторно примени overlay:
+
+```yaml
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: dumbwaiter
+      spec:
+        template:
+          spec:
+            containers:
+              - name: dumbwaiter
+                env:
+                  - name: SSL_CERT_FILE
+                    value: /etc/custom-ca/ca.pem
+                volumeMounts:
+                  - name: custom-ca
+                    mountPath: /etc/custom-ca
+                    readOnly: true
+            volumes:
+              - name: custom-ca
+                configMap:
+                  name: dumbwaiter-ca
+```
+
+**Чтобы заменить встроенный набор CA**, а не дополнить его, включи в `ca.pem` все нужные корневые сертификаты, в том числе публичные. В любом из примеров убери `SSL_CERT_FILE` и для тома `custom-ca` укажи `mountPath: /etc/ssl/certs/ca-certificates.crt` и `subPath: ca.pem`. Одной переменной `SSL_CERT_FILE` недостаточно, чтобы доверять только указанному файлу: в этом образе Go также читает `/etc/ssl/certs`.
+
+Обновление внешнего ConfigMap само по себе не перезапускает Pod. После ротации CA выполни `kubectl -n web rollout restart deployment/dumbwaiter` и дождись завершения `kubectl -n web rollout status deployment/dumbwaiter` (при необходимости подставь имя своего Deployment). Запроси через прокси по одному известному объекту из каждого хранилища. `/readyz` к S3 не обращается.
 
 ## Ограничения TLS и HTTP/3
 

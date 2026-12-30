@@ -2,7 +2,7 @@
 
 English · [Русский](kubernetes.ru.md)
 
-[Documentation](README.md) · [Helm](#helm) · [Kustomize](#kustomize) · [Verifying admin port isolation](cni.md)
+[Documentation](README.md) · [Helm](#helm) · [Kustomize](#kustomize) · [S3 certificates](#trusted-cas-for-s3) · [Verifying admin port isolation](cni.md)
 
 Both options support Gateway API, Ingress, and TLS termination in the proxy itself. The commands below assume the `web` namespace already exists. Run `kubectl config current-context` to check your context before applying the manifests.
 
@@ -110,6 +110,62 @@ Client-side apply merges Service ports by number and drops one of the two entrie
 Instead of running `kubectl` directly, you can preview the changes with `make diff OVERLAY=tls NAMESPACE=web` and then apply them with `make deploy OVERLAY=tls NAMESPACE=web`.
 
 The configuration is mounted from a ConfigMap with a hash in its name, so Kubernetes replaces the Pod when the configuration changes. The proxy reads its configuration only at startup.
+
+## Trusted CAs for S3
+
+If a private CA issued your S3 endpoint’s certificate, mount its CA certificates at startup. No image rebuild is needed. This affects outbound HTTPS to **all** S3 endpoints, not the certificates served to clients. Put only trusted CA certificates in `ca.pem` (PEM format, no private keys). Create or update the ConfigMap in the same namespace as dumbwaiter:
+
+```bash
+kubectl -n web create configmap dumbwaiter-ca --from-file=ca.pem \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+
+**Helm:** add these entries to `my-values.yaml` and run the Helm upgrade command above:
+
+```yaml
+extraEnv:
+  - name: SSL_CERT_FILE
+    value: /etc/custom-ca/ca.pem
+extraVolumes:
+  - name: custom-ca
+    configMap:
+      name: dumbwaiter-ca
+extraVolumeMounts:
+  - name: custom-ca
+    mountPath: /etc/custom-ca
+    readOnly: true
+```
+
+**Kustomize:** add this patch to the `patches` list in your overlay’s `kustomization.yaml`. Keep any existing patches, then reapply the overlay:
+
+```yaml
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: dumbwaiter
+      spec:
+        template:
+          spec:
+            containers:
+              - name: dumbwaiter
+                env:
+                  - name: SSL_CERT_FILE
+                    value: /etc/custom-ca/ca.pem
+                volumeMounts:
+                  - name: custom-ca
+                    mountPath: /etc/custom-ca
+                    readOnly: true
+            volumes:
+              - name: custom-ca
+                configMap:
+                  name: dumbwaiter-ca
+```
+
+**To replace the built-in bundle** instead of adding a CA, put every root you need in `ca.pem`, including any public roots. Omit `SSL_CERT_FILE` and change the `custom-ca` mount in either example to `mountPath: /etc/ssl/certs/ca-certificates.crt` with `subPath: ca.pem`. Setting `SSL_CERT_FILE` alone does not restrict trust to that file: Go also reads `/etc/ssl/certs` in this image.
+
+Updating this external ConfigMap alone does not restart Pods. After rotating the CA, run `kubectl -n web rollout restart deployment/dumbwaiter` and wait for `kubectl -n web rollout status deployment/dumbwaiter` (adjust the Deployment name if needed). Fetch a known object through the proxy from each S3 endpoint. `/readyz` does not contact S3.
 
 ## TLS and HTTP/3 limitations
 
