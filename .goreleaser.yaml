@@ -50,9 +50,15 @@ archives:
           mtime: "{{ .CommitDate }}"
       - src: README.md
         info: *commit-mtime
+      - src: README.ru.md
+        info: *commit-mtime
       - src: CHANGELOG.md
         info: *commit-mtime
+      - src: CHANGELOG.ru.md
+        info: *commit-mtime
       - src: SECURITY.md
+        info: *commit-mtime
+      - src: SECURITY.ru.md
         info: *commit-mtime
       - src: docs/*.md
         info: *commit-mtime
