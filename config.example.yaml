@@ -27,10 +27,8 @@ server:
         key: /etc/tls/example-com/tls.key
     # Files are reread this often, so renewed Secrets apply without restart.
     reload_interval: 1m
-    # quic-go has no deadline for reading request headers, so these two are
-    # what bounds a client that opens a stream and never finishes it.
-    # h3_idle_timeout drops a connection with no activity, the stream limit
-    # caps how many half-sent requests one connection may park.
+    # QUIC connection limits: inactivity, handshake time and concurrent
+    # request streams per connection. See read_header_timeout below.
     h3_idle_timeout: 30s
     h3_handshake_idle_timeout: 5s
     h3_max_incoming_streams: 100
@@ -44,8 +42,10 @@ server:
   # and Retry-After instead of queuing. Tune using a load test.
   max_in_flight: 256
 
+  # Request headers only, for HTTP/1–3. Each HTTP/3 stream now gets the
+  # configured timeout, or 10s if omitted. Downloads are not timed by it.
   read_header_timeout: 10s
-  # Bounds the whole request, body included, and the drain of an unread body.
+  # Bounds the whole HTTP/1–2 request, including the drain of an unread body.
   # Without it a client that announces a body and never sends it holds a
   # connection forever: read_header_timeout covers only the headers.
   read_timeout: 30s

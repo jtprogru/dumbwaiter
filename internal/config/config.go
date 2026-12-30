@@ -34,9 +34,9 @@ type Server struct {
 	// including body streaming. Excess requests are rejected without queuing.
 	MaxInFlight int `yaml:"max_in_flight"`
 
-	// ReadHeaderTimeout covers the request line and the headers only.
+	// ReadHeaderTimeout limits header reads, per request stream on HTTP/3.
 	ReadHeaderTimeout time.Duration `yaml:"read_header_timeout"`
-	// ReadTimeout bounds the whole request, body included. It is what stops
+	// ReadTimeout bounds the whole HTTP/1–2 request, body included. It stops
 	// a client from holding a connection by announcing a body and never
 	// sending it: the body drain after the response has no other deadline.
 	ReadTimeout time.Duration `yaml:"read_timeout"`
@@ -70,9 +70,6 @@ type HTTPS struct {
 	Certificates   []Certificate `yaml:"certificates"`
 	ReloadInterval time.Duration `yaml:"reload_interval"`
 	// H3IdleTimeout closes a QUIC connection that carries no activity.
-	// quic-go has no deadline for reading request headers, so this and
-	// H3MaxIncomingStreams are what bounds a client that opens a stream and
-	// never finishes it.
 	H3IdleTimeout          time.Duration `yaml:"h3_idle_timeout"`
 	H3HandshakeIdleTimeout time.Duration `yaml:"h3_handshake_idle_timeout"`
 	// H3MaxIncomingStreams caps concurrent request streams per connection.

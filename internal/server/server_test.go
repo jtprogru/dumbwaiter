@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -108,6 +110,9 @@ sites: [{hosts: [example.com], bucket: site, headers: {X-Frame-Options: DENY}}]
 	})
 
 	t.Run("http3", func(t *testing.T) {
+		if got := srv.h3Srv.ReadHeaderTimeout; got != 10*time.Second {
+			t.Errorf("default HTTP/3 ReadHeaderTimeout = %v, want 10s", got)
+		}
 		tr := &http3.Transport{TLSClientConfig: tlsConf}
 		defer tr.Close()
 		res := do(t, &http.Client{Transport: tr}, http.MethodGet, "https://"+srv.HTTP3Addr()+"/")
@@ -403,14 +408,11 @@ func TestSlowReaderIsCutOff(t *testing.T) {
 	t.Fatal("stalled download still in flight, write idle deadline did not fire")
 }
 
-// quic-go has no header read timeout, so the connection settings are what
-// bounds a client that opens streams and never finishes the headers: the
-// limit must reach the QUIC server and be enforced on the wire.
-func TestHTTP3StreamLimit(t *testing.T) {
-	upstream := httptest.NewServer(http.NotFoundHandler())
-	defer upstream.Close()
-
-	cfg := reviewConfig(t, upstream.URL)
+func dialHTTP3(t *testing.T, handler http.Handler) (*Server, *quic.Conn) {
+	t.Helper()
+	cfg := reviewConfig(t, "http://s3.invalid")
+	cfg.Server.IdleTimeout = 5 * time.Second
+	cfg.Server.WriteIdleTimeout = 5 * time.Second
 	crtPath, keyPath, cert := testcert.Write(t, t.TempDir(), "tls", "example.com")
 	cfg.Server.HTTPS = &config.HTTPS{
 		Addr:                   "127.0.0.1:0",
@@ -422,40 +424,92 @@ func TestHTTP3StreamLimit(t *testing.T) {
 		H3HandshakeIdleTimeout: 5 * time.Second,
 	}
 
-	m := metrics.New()
-	log := slog.New(slog.DiscardHandler)
-	sites, err := proxy.New(cfg, m, log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv, err := New(t.Context(), cfg, sites, m, log)
+	srv, err := New(t.Context(), cfg, observedHandler{handler}, metrics.New(), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- srv.Run(ctx) }()
-	defer func() {
+	t.Cleanup(func() {
 		cancel()
 		select {
-		case <-done:
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
 		case <-time.After(5 * time.Second):
 			t.Error("server did not stop")
 		}
-	}()
+	})
 	waitReady(t, "http://"+srv.AdminAddr()+"/readyz")
-
-	if got := srv.h3Srv.QUICConfig.MaxIncomingStreams; got != 2 {
-		t.Fatalf("MaxIncomingStreams = %d, want 2", got)
-	}
 
 	pool := x509.NewCertPool()
 	pool.AddCert(cert)
-	conn, err := quic.DialAddr(t.Context(), srv.HTTP3Addr(), &tls.Config{RootCAs: pool, ServerName: "example.com", NextProtos: []string{http3.NextProtoH3}}, &quic.Config{})
+	dialCtx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	conn, err := quic.DialAddr(dialCtx, srv.HTTP3Addr(), &tls.Config{RootCAs: pool, ServerName: "example.com", NextProtos: []string{http3.NextProtoH3}}, &quic.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.CloseWithError(0, "done")
+	t.Cleanup(func() { conn.CloseWithError(0, "done") })
+	return srv, conn
+}
+
+func TestHTTP3ReadHeaderTimeout(t *testing.T) {
+	var calls atomic.Int32
+	srv, conn := dialHTTP3(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		io.WriteString(w, "hel")
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Error(err)
+			return
+		}
+		time.Sleep(100 * time.Millisecond) // longer than reviewConfig's 50ms header timeout
+		io.WriteString(w, "lo")
+	}))
+
+	stream, err := conn.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// HEADERS frame declaring 10 bytes, with only the QPACK prefix sent.
+	if _, err := stream.Write([]byte{0x01, 10, 0, 0}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = stream.Read(make([]byte, 1))
+	want := &quic.StreamError{
+		StreamID:  stream.StreamID(),
+		Remote:    true,
+		ErrorCode: quic.StreamErrorCode(http3.ErrCodeRequestIncomplete),
+	}
+	if !errors.Is(err, want) {
+		t.Fatalf("incomplete HEADERS: got %v, want %v", err, want)
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("handler called %d times for incomplete headers", got)
+	}
+	if got := srv.h3Srv.ReadHeaderTimeout; got != 50*time.Millisecond {
+		t.Fatalf("HTTP/3 ReadHeaderTimeout = %v, want 50ms", got)
+	}
+
+	// Pin the next request to this connection: a fresh dial would hide a connection reset.
+	client := &http.Client{Transport: (&http3.Transport{}).NewClientConn(conn), Timeout: 2 * time.Second}
+	res := do(t, client, http.MethodGet, "https://example.com/")
+	if res.status != http.StatusOK || res.body != "hello" || res.protoMajor != 3 {
+		t.Fatalf("next request: %+v", res)
+	}
+}
+
+// The concurrent stream limit applies even before a client sends any bytes.
+func TestHTTP3StreamLimit(t *testing.T) {
+	srv, conn := dialHTTP3(t, http.NotFoundHandler())
+	if got := srv.h3Srv.QUICConfig.MaxIncomingStreams; got != 2 {
+		t.Fatalf("MaxIncomingStreams = %d, want 2", got)
+	}
 
 	for i := range 2 {
 		if _, err := conn.OpenStreamSync(t.Context()); err != nil {

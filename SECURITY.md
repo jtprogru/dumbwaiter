@@ -48,7 +48,7 @@ The race-test matrix runs the fuzz seeds (TEST-01); extended fuzzing is manual. 
 
 ## Known limitations
 
-- The pinned `quic-go` version has no `Server.ReadHeaderTimeout` option. This alone is not evidence of a vulnerability. `h3_max_incoming_streams` is a per-connection limit; assess HTTP/3 connection and incomplete-stream resource use in deployment load tests. Do not assume QUIC PING frames reset the HTTP/3 application idle timeout.
+- When dumbwaiter terminates HTTP/3, `server.read_header_timeout` (default: 10s) limits header reads on each request stream, not the request body or response transfer. `h3_max_incoming_streams` is a per-connection limit; assess HTTP/3 connection and incomplete-stream resource use in deployment load tests. Do not assume QUIC PING frames reset the HTTP/3 application idle timeout.
 - The admin port (`/healthz`, `/readyz`, `/metrics`) has no authentication. The binary defaults to loopback. Container configurations explicitly bind it to `:9090`; Compose publishes it only on host loopback. The Helm NetworkPolicy is enabled by default and allows admin ingress only from `metricsFrom` (empty means no pod ingress). Kustomize allows the monitoring namespace. These policies require an enforcing CNI and can be widened by other policies; validate access in the target cluster.
 - Global and per-site in-flight limits reject excess work with 503, and a shared lookup timeout bounds S3 fallback. They do not cap incoming connections or requests per second. Use edge rate limiting and restrict direct origin access. `directory_redirect: false` removes an optional S3 lookup per slashless miss; no built-in cache is provided.
 
