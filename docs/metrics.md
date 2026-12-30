@@ -1,52 +1,54 @@
-# Метрики Prometheus
+# Prometheus metrics
 
-[Документация](README.md)
+English · [Русский](metrics.ru.md)
 
-`GET /metrics` на admin-порту отдаёт метрики в текстовом формате Prometheus, его же читают VictoriaMetrics и vmagent. Гистограммы классические, с бакетами `le`, так что `histogram_quantile` работает и в PromQL, и в MetricsQL. Без явной настройки admin слушает `127.0.0.1:9090`; systemd использует тот же bind. Container-конфиги явно задают `:9090`: Compose публикует этот порт только на loopback хоста, Kubernetes защищает его NetworkPolicy. Короткие admin-ответы имеют абсолютный write timeout, равный `server.write_idle_timeout`.
+[Documentation](README.md)
 
-Аутентификации на admin-порту нет: `/metrics` называет домены и бакеты из конфига. В Helm policy включена по умолчанию и разрешает admin только источникам из `metricsFrom`; пустой список не разрешает никого. В Kustomize base разрешён namespace `monitoring`. Пробы kubelet с ноды pod'а сохраняют доступ. При отключённой или не поддерживаемой CNI политике admin остаётся доступен по Pod IP.
+`GET /metrics` on the admin port serves metrics in the Prometheus text format, which VictoriaMetrics and vmagent can also read. The histograms are classic histograms with `le` buckets, so `histogram_quantile` works in both PromQL and MetricsQL. By default, the admin listener binds to `127.0.0.1:9090`; systemd uses the same address. The container configurations explicitly set `:9090`: Compose publishes this port only on the host’s loopback interface, and Kubernetes protects it with a NetworkPolicy. Short admin responses have an absolute write timeout equal to `server.write_idle_timeout`.
 
-При обновлении существующей установки: добавь `metricsFrom` с selectors scraper в Helm values. Если запускаешь собственный container-конфиг, явно задай `server.admin.addr: ":9090"` и сетевые ограничения — прежний неявный bind на все интерфейсы заменён loopback. Поставляемые Compose/Kubernetes конфиги уже учитывают это изменение.
+The admin port has no authentication, and `/metrics` exposes the configured domains and bucket names. In Helm, the policy is enabled by default and allows admin access only from sources listed in `metricsFrom`; an empty list allows no one. The Kustomize base allows the `monitoring` namespace. Kubelet probes from the pod’s node retain access. If the policy is disabled or the CNI does not support it, the admin port remains accessible via the pod IP.
 
-## Справочник метрик
+When upgrading an existing installation, add `metricsFrom` with selectors for your scraper to your Helm values. If you use your own container configuration, explicitly set `server.admin.addr: ":9090"` and restrict network access. The default binding has changed from all interfaces to loopback. The supplied Compose and Kubernetes configurations already account for this change.
 
-| Метрика | Тип | Лейблы | Что показывает |
+## Metrics reference
+
+| Metric | Type | Labels | What it measures |
 |---|---|---|---|
-| `dumbwaiter_http_requests_total` | counter | `listener`, `proto`, `host`, `method`, `code` | запросы к публичным слушателям |
-| `dumbwaiter_http_request_duration_seconds` | histogram | `listener`, `host` | время ответа вместе с передачей тела |
-| `dumbwaiter_http_response_bytes_total` | counter | `listener`, `host` | отданные байты тела ответа |
-| `dumbwaiter_http_requests_in_flight` | gauge | `listener` | запросы в обработке, включая идущие скачивания |
-| `dumbwaiter_admission_rejected_total` | counter | `host`, `scope` | отказы до обращения к S3; `scope`: `global` или `site` |
-| `dumbwaiter_lookup_timeouts_total` | counter | `host` | превышение общего бюджета поиска объекта |
-| `dumbwaiter_s3_requests_total` | counter | `bucket`, `method`, `code` | запросы к S3 |
-| `dumbwaiter_s3_access_denied_masked_total` | counter | `bucket` | ответы S3 `403 AccessDenied`, отданные клиенту как `404` |
-| `dumbwaiter_http_response_outcomes_total` | counter | `listener`, `host`, `outcome` | локальное завершение передачи независимо от HTTP status |
-| `dumbwaiter_s3_request_duration_seconds` | histogram | `bucket`, `method` | время до заголовков ответа S3 |
-| `dumbwaiter_tls_certificate_expiration_timestamp_seconds` | gauge | `cert` | `NotAfter` загруженного сертификата в unix time |
-| `dumbwaiter_tls_certificate_reloads_total` | counter | | перечитывания, после которых сертификаты сменились |
-| `dumbwaiter_tls_certificate_reload_errors_total` | counter | | перечитывания с ошибкой, прокси остался на старых сертификатах |
-| `dumbwaiter_build_info` | gauge | `version`, `goversion` | всегда 1 |
+| `dumbwaiter_http_requests_total` | counter | `listener`, `proto`, `host`, `method`, `code` | Requests to public listeners |
+| `dumbwaiter_http_request_duration_seconds` | histogram | `listener`, `host` | Response time including body transfer |
+| `dumbwaiter_http_response_bytes_total` | counter | `listener`, `host` | Response body bytes sent |
+| `dumbwaiter_http_requests_in_flight` | gauge | `listener` | Requests being processed, including ongoing downloads |
+| `dumbwaiter_admission_rejected_total` | counter | `host`, `scope` | Rejections before contacting S3; `scope`: `global` or `site` |
+| `dumbwaiter_lookup_timeouts_total` | counter | `host` | Times the overall object lookup budget was exceeded |
+| `dumbwaiter_s3_requests_total` | counter | `bucket`, `method`, `code` | Requests to S3 |
+| `dumbwaiter_s3_access_denied_masked_total` | counter | `bucket` | S3 `403 AccessDenied` responses returned to the client as `404` |
+| `dumbwaiter_http_response_outcomes_total` | counter | `listener`, `host`, `outcome` | How the transfer ended locally, regardless of HTTP status |
+| `dumbwaiter_s3_request_duration_seconds` | histogram | `bucket`, `method` | Time until S3 response headers arrive |
+| `dumbwaiter_tls_certificate_expiration_timestamp_seconds` | gauge | `cert` | Loaded certificate’s `NotAfter` in Unix time |
+| `dumbwaiter_tls_certificate_reloads_total` | counter | | Reloads that replaced the certificates |
+| `dumbwaiter_tls_certificate_reload_errors_total` | counter | | Failed reloads that left the proxy using the old certificates |
+| `dumbwaiter_build_info` | gauge | `version`, `goversion` | Always 1 |
 
-Рядом лежат `go_*` и `process_*` из VictoriaMetrics/metrics, включая отдельный
-FD collector (`process_open_fds`, `process_max_fds`) на поддерживаемых ОС.
+The endpoint also exposes `go_*` and `process_*` metrics from VictoriaMetrics/metrics, including a separate
+file descriptor collector (`process_open_fds`, `process_max_fds`) on supported operating systems.
 
-`outcome` принимает значения `complete`, `aborted`, `write_error`, `canceled`, `panic`. `aborted` означает явное прерывание ответа (в частности, при ошибке чтения S3 body), `write_error` — обнаруженную ошибку записи, deadline или flush; отмена request context имеет приоритет и считается `canceled`. `complete` означает завершение handler и flush без обнаруженной ошибки, но не подтверждение получения данных клиентом. Метрики и access log сохраняются также при abort/panic; HTTP `code=0` означает, что статус не был передан нижележащему writer. Отправленный `200` может сочетаться с ошибочным outcome, поэтому только по доле HTTP 5xx судить об успешности скачиваний нельзя.
+The possible values of `outcome` are `complete`, `aborted`, `write_error`, `canceled`, and `panic`. `aborted` means the response was explicitly aborted, for example after an error reading the S3 response body. `write_error` indicates a detected write, deadline, or flush error. Request context cancellation takes precedence and counts as `canceled`. `complete` means the handler and flush finished without a detected error, not that the client received the data. Metrics and access logs are recorded even on abort or panic. HTTP `code=0` means no status was passed to the underlying writer. A `200` may already have been sent when a transfer fails, so the HTTP 5xx ratio alone cannot tell you whether downloads succeeded.
 
-`listener` принимает значения `http`, `https` и `http3`, `proto` — `HTTP/1`, `HTTP/2` и `HTTP/3`, `method` — `GET`, `HEAD` и `OTHER`. В `host` попадают только хосты из конфига, запросы с любым другим `Host` идут как `unknown`, иначе сканер с выдуманными доменами раздул бы число серий. `code` у S3 равен статусу ответа, а если ответа не было — `error`, `timeout` или `canceled`. `canceled` значит, что клиент ушёл раньше, чем ответил S3: такие запросы считаются, но в гистограмму не попадают. Истечение lookup budget считается `timeout`; оно может быть суммой нескольких последовательных lookup, а не медленным ответом одного S3-запроса.
+The possible values of `listener` are `http`, `https`, and `http3`; those of `proto` are `HTTP/1`, `HTTP/2`, and `HTTP/3`; and those of `method` are `GET`, `HEAD`, and `OTHER`. Only configured hosts appear in `host`. Requests with any other `Host` are labeled `unknown` to prevent scanners using made-up domains from inflating the series count. For S3, `code` is the response status or, if there was no response, `error`, `timeout`, or `canceled`. `canceled` means the client disconnected before S3 responded. These requests are counted but excluded from the histogram. Exhausting the lookup budget counts as `timeout`. This can result from several consecutive lookups rather than a single slow S3 request.
 
-`dumbwaiter_http_request_duration_seconds` меряет ответ целиком, поэтому большой файл, отданный медленному клиенту, растягивает хвост. Задержку самого хранилища честнее смотреть по `dumbwaiter_s3_request_duration_seconds`. `502` в `dumbwaiter_http_requests_total` почти всегда означает проблему с S3, подробности с кодом ошибки S3 лежат в логе.
+`dumbwaiter_http_request_duration_seconds` measures the entire response, so serving a large file to a slow client extends the latency tail. For storage latency itself, use `dumbwaiter_s3_request_duration_seconds`. A `502` in `dumbwaiter_http_requests_total` almost always indicates an S3 problem. The log contains details, including the S3 error code.
 
-`dumbwaiter_s3_access_denied_masked_total` не различает обычный miss и потерю прав: без `s3:ListBucket` отсутствующий ключ также даёт `403 AccessDenied`. Рост метрики может быть следствием обхода сайта сканером. Для обнаружения проблем доступа нужна внешняя синтетическая проверка заведомо существующего объекта: GET конкретного файла без SPA/custom-404 fallback, проверка статуса и ожидаемого содержимого. Проверяй каждый важный backend; не подключай эту проверку к liveness, чтобы отказ S3 не перезапускал все реплики. Для HEAD S3 не возвращает XML-код ошибки, поэтому классификация 403 ещё менее точна.
+`dumbwaiter_s3_access_denied_masked_total` cannot distinguish a normal miss from a loss of permissions: without `s3:ListBucket`, a missing key also returns `403 AccessDenied`. A scanner crawling the site can drive this metric up. To detect access problems, use an external synthetic probe for a known object: send a GET for a specific file without SPA or custom 404 fallback, then verify the status and expected content. Check each critical backend. Do not use this probe for liveness, or an S3 outage could restart every replica. For HEAD requests, S3 does not return an XML error code, making 403 classification even less precise.
 
-## Сбор в Kubernetes
+## Scraping in Kubernetes
 
-Перед подключением сборщика [разреши доступ к admin-порту](kubernetes.md#доступ-к-метрикам) и [проверь NetworkPolicy](cni.md). Затем выбери один из флагов Helm:
+Before connecting a scraper, [allow access to the admin port](kubernetes.md#metrics-access) and [verify the NetworkPolicy](cni.md). Then choose one of these Helm flags:
 
-- `metrics.podMonitor.enabled` создаёт `PodMonitor` для Prometheus Operator. VictoriaMetrics Operator по умолчанию сам превращает его в `VMPodScrape`, если в кластере стоят CRD `monitoring.coreos.com`;
-- `metrics.vmPodScrape.enabled` создаёт `VMPodScrape` для VictoriaMetrics Operator без CRD Prometheus;
-- `metrics.scrapeAnnotations` вешает на pod'ы аннотации `prometheus.io/scrape`, `port` и `path` для сбора по аннотациям.
+- `metrics.podMonitor.enabled` creates a `PodMonitor` for Prometheus Operator. By default, VictoriaMetrics Operator automatically converts it to a `VMPodScrape` if the `monitoring.coreos.com` CRDs are installed in the cluster.
+- `metrics.vmPodScrape.enabled` creates a `VMPodScrape` for VictoriaMetrics Operator without requiring the Prometheus CRDs.
+- `metrics.scrapeAnnotations` adds the `prometheus.io/scrape`, `port`, and `path` annotations to pods for annotation-based scraping.
 
-В kustomize-манифестах готового объекта нет, `PodMonitor` выглядит так:
+The Kustomize manifests do not include a scrape resource. Here is an example `PodMonitor`:
 
 ```yaml
 apiVersion: monitoring.coreos.com/v1
@@ -62,21 +64,21 @@ spec:
       app.kubernetes.io/name: dumbwaiter
 ```
 
-## Примеры PromQL
+## PromQL examples
 
 ```promql
-# доля 5xx по хостам
+# 5xx ratio by host
 sum by (host) (rate(dumbwaiter_http_requests_total{code=~"5.."}[5m]))
   / sum by (host) (rate(dumbwaiter_http_requests_total[5m]))
 
-# p99 задержки S3 по бакетам
+# p99 S3 latency by bucket
 histogram_quantile(0.99, sum by (bucket, le) (rate(dumbwaiter_s3_request_duration_seconds_bucket[5m])))
 
-# сертификат истекает меньше чем через 14 дней
+# Certificate expires in less than 14 days
 dumbwaiter_tls_certificate_expiration_timestamp_seconds - time() < 14 * 86400
 
-# Информационный сигнал: маскируемые 403, не самостоятельный IAM alert
+# Informational signal: masked 403s, not a standalone IAM alert
 sum by (bucket) (rate(dumbwaiter_s3_access_denied_masked_total[5m])) > 0
 ```
 
-См. также: [локальный мониторинг](monitoring.md) и [аудит метрик и ограничения SLO](reports/metrics-audit.md).
+See also: [local monitoring](monitoring.md) and [metrics audit and SLO limitations](reports/metrics-audit.md).

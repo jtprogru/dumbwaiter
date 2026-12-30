@@ -1,10 +1,12 @@
-# Локальный мониторинг dumbwaiter
+# Local monitoring for dumbwaiter
 
-В этом каталоге находятся конфигурация стенда, дашборды и тестовые данные. Команды `make` запускай из корня репозитория.
+English · [Русский](README.ru.md)
 
-- [Запуск, порты, проверки и ограничения](../../docs/monitoring.md)
-- [Аудит метрик](../../docs/reports/metrics-audit.md)
+This directory contains the monitoring stack configuration, dashboards and test data. Run `make` commands from the repository root.
 
-## Нагрузка k6: фоновая и ручная
+- [Startup, ports, checks and limitations](../../docs/monitoring.md)
+- [Metrics audit](../../docs/reports/metrics-audit.md)
 
-[Профили нагрузки, запуск и разбор результатов](../../docs/load-testing.md)
+## Background and manual k6 tests
+
+[Load profiles, running tests and interpreting results](../../docs/load-testing.md)

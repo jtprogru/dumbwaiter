@@ -1,30 +1,32 @@
-# Документация dumbwaiter
+# dumbwaiter documentation
 
-[Быстрый старт](../README.md#быстрый-старт) показывает, как отдать первый файл из бакета. Если бакета нет, запусти [локальный стенд с тестовыми файлами](monitoring.md#запуск).
+English · [Русский](README.ru.md)
 
-Команды с `make`, `deploy/` и `scripts/` выполняй из корня репозитория, если не указано другое. Для установки из архива см. [systemd](host.md#systemd).
+The [quick start](../README.md#quick-start) shows how to serve your first file from a bucket. If you don't have a bucket, start the [local stack with test files](monitoring.md#start-the-stack).
 
-## Настройка
+Run commands that use `make`, `deploy/` or `scripts/` from the repository root unless noted otherwise. To install from a release archive, see [systemd](host.md#systemd).
 
-- [Конфигурация и обработка запросов](configuration.md) — подключение к S3, маршрутизация, заголовки, лимиты, таймауты и остановка сервера.
-- [Справочник YAML](../config.example.yaml) — все параметры с комментариями.
-- [Обновление](../CHANGELOG.md) — изменения по версиям и несовместимые настройки.
+## Configuration
 
-## Развёртывание
+- [Configuration and request handling](configuration.md) — S3 connections, routing, headers, limits, timeouts and shutdown.
+- [YAML reference](../config.example.yaml) — all settings with comments.
+- [Upgrading](../CHANGELOG.md) — changes by version and incompatible settings.
 
-- **Kubernetes:** [где завершать TLS](kubernetes.md#где-терминировать-tls), [Helm](kubernetes.md#helm), [Kustomize](kubernetes.md#kustomize), [ограничения HTTP/3](kubernetes.md#ограничения-tls-и-http3).
-- **Отдельный сервер:** [Docker Compose с Caddy или без него](host.md#docker-compose), [systemd](host.md#systemd), [выпуск и продление сертификатов](host.md#сертификаты-вне-kubernetes).
-- **Доступ к admin-порту:** [селекторы Helm](kubernetes.md#доступ-к-метрикам), [матрица доступа, проверка CNI и отчёты](cni.md).
+## Deployment
 
-## Эксплуатация
+- **Kubernetes:** [where to terminate TLS](kubernetes.md#where-to-terminate-tls), [Helm](kubernetes.md#helm), [Kustomize](kubernetes.md#kustomize), [HTTP/3 limitations](kubernetes.md#tls-and-http3-limitations).
+- **Standalone server:** [Docker Compose with or without Caddy](host.md#docker-compose), [systemd](host.md#systemd), [issuing and renewing certificates](host.md#certificates-outside-kubernetes).
+- **Admin port access:** [Helm selectors](kubernetes.md#metrics-access), [access matrix, CNI checks and reports](cni.md).
 
-- [Метрики Prometheus](metrics.md) — значения меток, сбор в Kubernetes и примеры PromQL.
-- [Локальный мониторинг](monitoring.md) — VictoriaMetrics, VictoriaLogs, Grafana, алерты и диагностика.
-- [Нагрузочные тесты k6](load-testing.md) — короткие профили, 72-часовой прогон и сравнение результатов.
-- [Аудит метрик](reports/metrics-audit.md) — какие выводы можно сделать о доступности и задержках.
+## Operations
 
-## Разработка
+- [Prometheus metrics](metrics.md) — label values, scraping in Kubernetes and PromQL examples.
+- [Local monitoring](monitoring.md) — VictoriaMetrics, VictoriaLogs, Grafana, alerts and troubleshooting.
+- [Load testing with k6](load-testing.md) — short profiles, a 72-hour run and how to compare results.
+- [Metrics audit](reports/metrics-audit.md) — what the metrics tell you about availability and latency.
 
-- [Сборка и тесты](development.md) — команды Make, интеграция с RustFS, фаззинг и покрытие кода.
-- [Релизы](development.md#релизы) — версии, публикация и подписи артефактов.
-- [Безопасность](../SECURITY.md) — обязательные проверки и приватное сообщение об уязвимости.
+## Development
+
+- [Builds and tests](development.md) — Make targets, RustFS integration, fuzzing and code coverage.
+- [Releases](development.md#releases) — versioning, publishing and artifact signatures.
+- [Security](../SECURITY.md) — required checks and how to report a vulnerability privately.

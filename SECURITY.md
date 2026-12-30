@@ -1,5 +1,7 @@
 # Security policy
 
+English · [Русский](SECURITY.ru.md)
+
 ## Supported versions
 
 dumbwaiter is below 1.0, so fixes land only in the latest release. Upgrade to it before reporting, if you can.

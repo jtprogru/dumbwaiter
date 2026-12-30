@@ -1,175 +1,177 @@
-# Аудит метрик dumbwaiter
+# dumbwaiter metrics audit
 
-[Справочник метрик](../metrics.md) · [Локальный мониторинг](../monitoring.md)
+English · [Русский](metrics-audit.ru.md)
 
-Аудит исходного кода и live `/metrics` локального Linux-контейнера. База:
-`83a84a2` (0.3.0), плюс изменения мониторинга в этой ветке. Не нагрузочное
-исследование и не утверждение о production SLO.
+[Metrics reference](../metrics.md) · [Local monitoring](../monitoring.md)
 
-## Краткий вывод
+This audit covers the source code and live `/metrics` output from a local Linux
+container. Baseline: `83a84a2` (0.3.0), plus the monitoring changes on this branch.
+It is neither a load study nor a claim about production SLOs.
 
-Для диагностики RED уже достаточно метрик: счётчики запросов, latency,
-исходы streaming, throughput, in-flight, admission rejections и S3. Labels
-в основном ограничены конфигурацией, а гистограммы совместимы с PromQL.
+## Summary
 
-**Нельзя честно построить download-success SLO только по текущим counters**:
-HTTP status и outcome не объединены в одной серии. HTTP latency не отделяет
-TTFB от передачи тела и не разделяется по классу ответа. Saturation видна по
-отказам, но процент занятых admission-слотов вычислить нельзя.
+The existing metrics are sufficient for RED diagnostics: request counters, latency,
+streaming outcomes, throughput, in-flight requests, admission rejections, and S3
+metrics. Configuration bounds most labels, and the histograms support PromQL.
 
-В этом изменении исправлен подтверждённый пробел FD-метрик и добавлен внешний
-known-object probe локального пути. Семантика существующих прикладных метрик
-не менялась. Остальные изменения требуют отдельной инструментации.
+**The current counters alone cannot support a reliable download success SLO**:
+no single series combines HTTP status and outcome. HTTP latency does not separate
+TTFB from body transfer time or distinguish response classes. Rejections indicate
+saturation, but there is no way to calculate the percentage of admission slots in use.
 
-## Источники в коде
+This change fixed a confirmed gap in file descriptor (FD) metrics and added an external
+probe that requests a known object through the local serving path. The semantics of
+existing application metrics did not change. The remaining gaps require separate instrumentation.
 
-- `internal/metrics/metrics.go` — все имена, labels, buckets, экспорт runtime.
-- `internal/server/observe.go` — начало/конец HTTP, статус, байты, outcome,
-  access log, обработка abort/panic.
-- `internal/s3/client.go` — замер до заголовков, классификация transport errors,
-  отдельный idle timeout чтения тела.
-- `internal/proxy/handler.go` и `lookup.go` — admission, несколько lookup на
-  один HTTP request, AccessDenied masking, streaming abort.
-- `internal/tlsstore/store.go` — expiration и reload.
-- `github.com/VictoriaMetrics/metrics v1.45.0` — фактический набор `go_*` /
-  `process_*`; не нужно предполагать, что он совпадает с client_golang.
+## Sources in the code
 
-## Инвентаризация
+- `internal/metrics/metrics.go` — all names, labels, buckets, and runtime metric exports.
+- `internal/server/observe.go` — HTTP request start and end, status, bytes, outcome,
+  access logging, and abort/panic handling.
+- `internal/s3/client.go` — time to response headers, transport error classification,
+  and a separate idle timeout for reading the body.
+- `internal/proxy/handler.go` and `lookup.go` — admission, multiple lookups per
+  HTTP request, AccessDenied masking, and streaming aborts.
+- `internal/tlsstore/store.go` — expiration and reloads.
+- `github.com/VictoriaMetrics/metrics v1.45.0` — the actual set of `go_*` and
+  `process_*` metrics. Do not assume it matches client_golang.
 
-`C` — counter, `G` — gauge, `H` — classic histogram. У всех собранных серий
-vmagent добавляет `job` и `instance`; они не являются labels приложения.
+## Inventory
 
-| Имя (`dumbwaiter_` prefix) | Тип, labels приложения | Интерпретация / ограничение |
+`C` = counter, `G` = gauge, `H` = classic histogram. vmagent adds `job` and
+`instance` to every scraped series; these are not application labels.
+
+| Name (`dumbwaiter_` prefix) | Type, application labels | Interpretation / limitation |
 |---|---|---|
-| `http_requests_total` | C: listener, proto, host, method, code | Завершившиеся handler calls, включая ошибки/abort; code=0, если статус не был передан writer. Не arrival rate при длинных запросах |
-| `http_request_duration_seconds` | H: listener, host | Весь handler + body/flush, все status/outcome вместе. Не TTFB и не latency успешных ответов |
-| `http_response_bytes_total` | C: listener, host | Байты, принятые локальным writer, не доказательство получения клиентом |
-| `http_requests_in_flight` | G: listener | Текущие публичные запросы, включая ещё не прошедшие admission; не занятые slots |
-| `http_response_outcomes_total` | C: listener, host, outcome | complete / canceled / write_error / aborted / panic, отдельно от status |
-| `admission_rejected_total` | C: host, scope | global/site отказ до S3; оба ограничения действуют во время streaming |
-| `lookup_timeouts_total` | C: host | Общий бюджет выбора объекта, не длительность одного S3 запроса |
-| `s3_requests_total` | C: bucket, method, code | Один HTTP request может дать несколько S3 attempts; code=status либо error/timeout/canceled |
-| `s3_request_duration_seconds` | H: bucket, method | До заголовков (или ошибки); canceled исключён. Ошибки чтения body сюда не входят |
-| `s3_access_denied_masked_total` | C: bucket | 403 AccessDenied → 404. Без ListBucket так же выглядит обычный miss; не самостоятельный IAM alert |
-| `tls_certificate_expiration_timestamp_seconds` | G: cert | NotAfter загруженного сертификата; `cert` — конфигурационный путь |
-| `tls_certificate_reloads_total` | C: — | Успешная замена сертификатов |
-| `tls_certificate_reload_errors_total` | C: — | Перечитать не удалось, старый сертификат остаётся |
-| `build_info` | G: version, goversion | 1; версия нужна для корреляции с релизом, не как label каждой метрики |
+| `http_requests_total` | C: listener, proto, host, method, code | Handler calls that ended, including errors and aborts; code=0 if no status was passed to the writer. Does not measure arrival rate for long requests |
+| `http_request_duration_seconds` | H: listener, host | Entire handler including body transfer and flush, across all statuses and outcomes. Neither TTFB nor successful response latency |
+| `http_response_bytes_total` | C: listener, host | Bytes accepted by the local writer, not proof of receipt by the client |
+| `http_requests_in_flight` | G: listener | Current public requests, including those not yet admitted; not occupied slots |
+| `http_response_outcomes_total` | C: listener, host, outcome | complete / canceled / write_error / aborted / panic, separate from status |
+| `admission_rejected_total` | C: host, scope | Global or site-level rejection before contacting S3; both limits apply during streaming |
+| `lookup_timeouts_total` | C: host | Overall budget for selecting an object, not the duration of a single S3 request |
+| `s3_requests_total` | C: bucket, method, code | One HTTP request can trigger multiple S3 attempts; code=status or error/timeout/canceled |
+| `s3_request_duration_seconds` | H: bucket, method | Time to headers (or error); excludes canceled requests. Does not include body read errors |
+| `s3_access_denied_masked_total` | C: bucket | 403 AccessDenied → 404. Without ListBucket, a normal miss looks the same; not a standalone IAM alert |
+| `tls_certificate_expiration_timestamp_seconds` | G: cert | NotAfter of the loaded certificate; `cert` is the configured path |
+| `tls_certificate_reloads_total` | C: — | Successful certificate replacements |
+| `tls_certificate_reload_errors_total` | C: — | Reload failed; the old certificate remains in use |
+| `build_info` | G: version, goversion | 1; use the version to correlate observations with releases, not as a label on every metric |
 
-Прикладные counters/histograms в основном **lazy**: нет серии, пока не произошло
-событие. In-flight создаётся для включённых listeners при старте, TLS counters —
-при инициализации TLS. Поэтому пустая TLS-панель в HTTP-only стенде ожидаема.
+Most application counters and histograms are **lazy**: no series exists until an event
+occurs. In-flight gauges are created at startup for enabled listeners, and TLS counters
+at TLS initialization. An empty TLS panel is therefore expected in an HTTP-only setup.
 
-### Гистограммы
+### Histograms
 
-Finite buckets (секунды): `0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5,
-5, 10, 30`, плюс `+Inf`, `_count`, `_sum`: **15 серий на комбинацию labels**.
-Это classic `le`, не `vmrange` и не native histograms.
+Finite buckets (seconds): `0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5,
+5, 10, 30`, plus `+Inf`, `_count`, `_sum`: **15 series per label combination**.
+These are classic `le` histograms, not `vmrange` or native histograms.
 
-- Сначала `rate()` для каждой серии, затем суммирование buckets с сохранением
-  `le`, затем `histogram_quantile()`. Не усреднять p99 разных реплик.
-- Для p99, попавшего в `+Inf`, classic quantile может вернуть границу 30s —
-  это не реальное измерение длинного хвоста. Overview показывает долю `>30s`.
-- S3 p99 по нескольким попыткам не эквивалентен p99 выбора ответа целиком.
-- Latency SLO требует согласованного события, порога и bucket точно на пороге.
-  Текущий full-body histogram нельзя молча использовать как SLO TTFB.
+- Apply `rate()` to each series first, then sum the buckets while retaining
+  `le`, then apply `histogram_quantile()`. Do not average p99s across replicas.
+- If p99 falls in `+Inf`, the classic quantile calculation may return the 30s
+  boundary. This is not a measurement of the long tail. Overview shows the fraction `>30s`.
+- S3 p99 across multiple attempts is not equivalent to p99 for the entire response selection process.
+- A latency SLO requires an agreed event, a threshold, and a bucket boundary exactly at
+  that threshold. Do not use the current full-body histogram as a proxy for a TTFB SLO.
 
-### Cardinality и приватность
+### Cardinality and privacy
 
-Хорошо:
+Strengths:
 
-- `host` — configured aliases или `unknown`, не произвольный клиентский Host;
-- HTTP `method` — GET/HEAD/OTHER, `proto` и `listener` ограничены;
-- path, query string, user-agent, remote IP, object key отсутствуют в labels;
-- bucket и cert берутся из конфигурации, outcome/scope из фиксированного набора.
+- `host` is a configured alias or `unknown`, not an arbitrary client-supplied Host.
+- HTTP `method` is GET/HEAD/OTHER; `proto` and `listener` also have bounded values.
+- Labels do not include the path, query string, user-agent, remote IP, or object key.
+- Bucket and cert come from configuration; outcome and scope come from fixed sets.
 
-Ограничения:
+Limitations:
 
-- Число серий растёт с количеством aliases × listeners × statuses × replicas.
-  Это ограничение конфигурацией, а не глобальный фиксированный предел.
-- Одинаковое имя bucket на разных S3 endpoints сейчас сливается в одну серию.
-  Для multi-backend диагностики нужен стабильный конфигурационный `backend_id`,
-  не URL с credentials и не object key.
-- Host из access log **сырой**, в отличие от metric label. Он не должен стать
-  stream key в VictoriaLogs. Stream keys здесь: service/environment/container_name.
-- Сертификатный путь/названия bucket/домены видны на неаутентифицированном `/metrics`.
-  Ограничение admin на уровне сети обязательно.
+- The series count grows with aliases × listeners × statuses × replicas.
+  Configuration bounds it, but there is no fixed global limit.
+- Identical bucket names on different S3 endpoints currently merge into one series.
+  Diagnosing multiple backends requires a stable, configured `backend_id`,
+  not a URL containing credentials or an object key.
+- Unlike the metric label, the access log contains the **raw** Host. Do not use it as
+  a VictoriaLogs stream key. The stream keys here are service/environment/container_name.
+- The unauthenticated `/metrics` endpoint exposes certificate paths, bucket names,
+  and domains. You must restrict admin access at the network level.
 
-## Подтверждённая исправленная проблема
+## Confirmed issue and fix
 
-### FD utilization отсутствовала
+### Missing FD utilization metrics
 
-`Metrics.Handler()` вызывал `vm.WriteProcessMetrics`, но в версии v1.45.0 этот
-метод **не** вызывает `WriteFDMetrics`. Живой `/metrics` не содержал
-`process_open_fds`/`process_max_fds`.
+`Metrics.Handler()` called `vm.WriteProcessMetrics`, but in v1.45.0 that method
+**does not** call `WriteFDMetrics`. The live `/metrics` output lacked both
+`process_open_fds` and `process_max_fds`.
 
-Исправление: отдельный `vm.WriteFDMetrics(w)` в handler. Regression-тест
-`TestHandlerExportsFileDescriptorMetrics` сначала воспроизвёл отсутствие обоих
-рядов, затем проверил положительные значения и отсутствие duplicate series
-на Linux/macOS. FD collection перечисляет дескрипторы при scrape: при очень
-большом количестве FD контролируй стоимость через `scrape_duration_seconds`.
+Fix: call `vm.WriteFDMetrics(w)` separately in the handler. The regression test
+`TestHandlerExportsFileDescriptorMetrics` first reproduced the absence of both
+series, then verified positive values and the absence of duplicate series on
+Linux/macOS. FD collection enumerates descriptors on each scrape. If the FD count
+is very high, monitor the cost using `scrape_duration_seconds`.
 
-## Пробелы и следующий этап инструментации
+## Gaps and next steps for instrumentation
 
-| Приоритет | Пробел | Что добавить / критерий приёмки |
+| Priority | Gap | What to add / acceptance criteria |
 |---|---|---|
-| P1 | Нет совместной классификации status × outcome | Один счётчик завершений с bounded результатом (`success`, `http_error`, `transfer_error`, `canceled`, политика согласована) либо bounded status_class + outcome. Один запрос учитывается ровно один раз; тесты 200+abort, 502+complete, cancel, panic, code=0 |
-| P1 | In-flight не даёт admission utilization | Gauges занятых slots и capacity по global/site со стабильным site ID; aliases не дублируют общий лимит. Occupancy никогда не превышает capacity, возвращается к 0 после abort |
-| P1 | Нет клиентского TTFB / latency успешных ответов | Отдельный замер выбора/начала ответа с bounded outcome/status_class, согласованные buckets. Body time оставить отдельной метрикой; проверить медленный upstream и медленного клиента |
-| P1 для нескольких endpoints | S3 bucket не уникален между backends | Конфигурационный backend ID, без секретов; тест двух одинаковых bucket names на разных endpoints |
-| P2 | Причины body abort плохо разделены | Bounded upstream read timeout / upstream read error / downstream write failure; не включать текст ошибки в label. Уже существующий outcome сохранить совместимым |
-| P2 | Нельзя явно проверить весь ожидаемый inventory TLS/probes | Expected-target inventory и missing-series alerts по конкретному backend/cert; отсутствие данных отличать от выключенного TLS |
-| P2 | Логи не связывают access и upstream event уникальным ID | Request ID как log field, не metric label; политика доверия входному ID и redaction чувствительных path |
+| P1 | No joint status × outcome classification | One completion counter with a bounded set of results (`success`, `http_error`, `transfer_error`, `canceled`, with an agreed classification policy) or bounded status_class + outcome. Count each request exactly once; test 200+abort, 502+complete, cancel, panic, code=0 |
+| P1 | In-flight requests do not measure admission utilization | Gauges for occupied slots and capacity at global and site levels, with a stable site ID. Aliases must not duplicate a shared limit. Occupancy never exceeds capacity and returns to 0 after an abort |
+| P1 | No client-facing TTFB or successful response latency | Measure time to response selection/start separately, with bounded outcome/status_class and agreed buckets. Keep body transfer time separate; test a slow upstream and a slow client |
+| P1 for multiple endpoints | S3 bucket names are not unique across backends | Configured backend ID without secrets; test two identically named buckets on different endpoints |
+| P2 | Causes of body transfer aborts are hard to distinguish | Use a bounded set: upstream read timeout / upstream read error / downstream write failure. Do not include error text in labels. Preserve compatibility with the existing outcome |
+| P2 | No explicit check of the full expected TLS/probe inventory | Inventory of expected targets and missing-series alerts for specific backends/certificates; distinguish missing data from disabled TLS |
+| P2 | No unique ID linking access and upstream events in logs | Request ID as a log field, not a metric label; define a trust policy for incoming IDs and redact sensitive paths |
 
-Не включены container quota, disk saturation и сетевые метрики хоста: они
-принадлежат инфраструктурным collectors. Не подменять CPU cores процентом
-контейнерного лимита, если сам лимит неизвестен.
+Container quotas, disk saturation, and host network metrics are out of scope:
+these belong to infrastructure collectors. Do not express CPU usage in cores as
+a percentage of the container limit if the limit itself is unknown.
 
-## Что можно и нельзя считать сейчас
+## What you can and cannot measure today
 
-**Можно:** HTTP 5xx ratio, долю локально не завершённых transfers, долю client
-cancellations, S3 error/timeout rate, histogram latency, admission reject rate,
-ресурсные тренды, работоспособность known object.
+**You can measure:** the HTTP 5xx ratio, the fraction of transfers that did not
+complete locally, the client cancellation ratio, S3 error/timeout rates, latency
+from histograms, admission rejection rates, resource trends, and whether a known object is accessible.
 
-**Нельзя:** сложить 5xx ratio и failed-transfer ratio (пересечение), вычесть их
-сумму из 1 и назвать availability; считать complete доказательством получения
-байтов клиентом; считать все 403/404 ошибкой S3; считать отсутствие серии нулём;
-считать readiness или `up=1` пользовательской доступностью.
+**You cannot:** add the 5xx ratio and the failed-transfer ratio (they overlap),
+subtract the sum from 1, and call it availability; treat complete as proof the client
+received the bytes; count all 403/404 responses as S3 errors; treat a missing series
+as zero; or equate readiness or `up=1` with user-facing availability.
 
-Дашборды используют zero fallback только относительно существующего total с
-теми же labels: `(errors or 0 * total) / (total > 0)`. Это устраняет пустой
-числитель lazy counter, но не маскирует отсутствие трафика или scrape. Нет
-`or vector(0)` вокруг всей формулы и нет преобразования No data в healthy.
+Dashboards fall back to zero only relative to an existing total with matching
+labels: `(errors or 0 * total) / (total > 0)`. This fills in a missing numerator
+for a lazy counter without hiding a lack of traffic or scrapes. The dashboards do
+not wrap the whole formula in `or vector(0)` or treat No data as healthy.
 
-Для production SLO сначала согласовать eligible requests (GET/HEAD? unknown
-host? 4xx? canceled?), определение успеха, TTFB/full body/размер объекта, окно
-оценки и цель. Затем добавить recording rules и multi-window burn-rate alerts.
-Семидневный локальный retention не является 30-дневным отчётом SLO.
+For a production SLO, first agree on eligible requests (GET/HEAD? unknown host?
+4xx? canceled?), the definition of success, TTFB vs. full body, object size, the
+evaluation window, and the target. Then add recording rules and multi-window
+burn-rate alerts. Seven days of local retention cannot provide a 30-day SLO report.
 
-## Проверка реализации
+## Implementation checks
 
 - `make obs-check`: Compose, vmagent, Vector, vmalert, alert unit tests,
-  воспроизводимость dashboard JSON.
-- `make obs-smoke`: end-to-end ответы, scrape, Logs ingestion с сохранённым
-  HTTP Host/status, synthetic status+body, datasource health, provisioning и
-  выполнение всех dashboard queries, zero/error/no-data semantics.
-- `go test -race ./...`, `go vet ./...`, `make lint`: regression и существующие
-  проверки инструментации HTTP/streaming/TLS.
-- Smoke не доказывает корректность всех latency распределений под нагрузкой;
-  TLS/HTTP3, admission saturation и slow transfer надо проверять отдельно.
+  and reproducibility of dashboard JSON.
+- `make obs-smoke`: end-to-end responses, scraping, log ingestion with HTTP Host
+  and status preserved, synthetic status and body checks, data source health,
+  provisioning and execution of all dashboard queries, and zero/error/no-data semantics.
+- `go test -race ./...`, `go vet ./...`, `make lint`: regression tests and existing
+  checks for HTTP, streaming, and TLS instrumentation.
+- The smoke test does not establish that all latency distributions are correct under load.
+  Test TLS/HTTP3, admission saturation, and slow transfers separately.
 
-## Основания и источники
+## Rationale and sources
 
 - [Google SRE: Monitoring Distributed Systems](https://sre.google/sre-book/monitoring-distributed-systems/):
-  latency, traffic, errors, saturation; black-box вместе с white-box, симптомы
-  отдельно от причин.
+  latency, traffic, errors, saturation; combine black-box and white-box monitoring
+  and distinguish symptoms from causes.
 - [SRE Workbook: Alerting on SLOs](https://sre.google/workbook/alerting-on-slos/):
-  burn rate применяется к определённому SLI/SLO, а не к произвольному порогу p99.
+  apply burn rate to a defined SLI/SLO, not an arbitrary p99 threshold.
 - [Prometheus: Histograms and summaries](https://prometheus.io/docs/practices/histograms/):
-  агрегация buckets и ограничения quantiles.
+  bucket aggregation and quantile limitations.
 - [VictoriaLogs: Vector ingestion](https://docs.victoriametrics.com/victorialogs/data-ingestion/vector/):
-  Elasticsearch sink, `_msg_field`, `_time_field`, низкокардинальные stream keys.
+  Elasticsearch sink, `_msg_field`, `_time_field`, low-cardinality stream keys.
 - [VictoriaLogs: Grafana integration](https://docs.victoriametrics.com/victorialogs/integrations/grafana/):
-  datasource provisioning и типы LogsQL queries.
-- `../cubic-root/compose.yaml` и `observability/` послужили локальным примером
-  структуры; его SLO/trace instrumentation не переносились в другой домен.
+  data source provisioning and LogsQL query types.
+- `../cubic-root/compose.yaml` and `observability/` served as a local example of the
+  structure. The example’s SLO and trace instrumentation were not carried over to a different domain.
