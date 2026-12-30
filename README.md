@@ -1,6 +1,6 @@
 # dumbwaiter
 
-Минимальный reverse proxy, который раздаёт статические сайты из S3-совместимого хранилища. Рассчитан на Kubernetes: один бинарник на Go, distroless-образ, конфиг в YAML. Прямые зависимости: aws-sdk-go-v2 для подписи SigV4, quic-go для HTTP/3, yaml, VictoriaMetrics/metrics для метрик и x/net для проверки HTTP-заголовков. Так же запускается на отдельном сервере в Docker Compose или как systemd-сервис.
+Минимальный reverse proxy, который раздаёт статические сайты из S3-совместимого хранилища. Рассчитан на Kubernetes: статический бинарник на Go, образ на `scratch` с корневыми сертификатами для HTTPS к S3, конфиг в YAML. Прямые зависимости: aws-sdk-go-v2 для подписи SigV4, quic-go для HTTP/3, yaml, VictoriaMetrics/metrics для метрик и x/net для проверки HTTP-заголовков. Так же запускается на отдельном сервере в Docker Compose или как systemd-сервис.
 
 ## Что умеет
 
@@ -237,7 +237,7 @@ docker compose logs -f dumbwaiter
 
 Домены перечисляются дважды: в `config.yaml` для маршрутизации и в `SITE_DOMAINS` в `.env` для сертификатов. Caddy передаёт `Host` как есть, так что сайты различаются так же, как без него. В access-логе прокси в поле `remote` будет адрес Caddy, а не клиента.
 
-`compose.tls.yaml` обходится без Caddy: прокси сам слушает 80/TCP, 443/TCP и 443/UDP. Сертификаты кладутся в `deploy/compose/certs/<имя>/tls.crt` и `tls.key`, читать их должен uid или gid 65532, под которым работает образ. Как получать их certbot'ом, описано в разделе про сертификаты ниже.
+`compose.tls.yaml` обходится без Caddy: прокси сам слушает 80/TCP, 443/TCP и 443/UDP. Для входящего TLS положи сертификат и ключ в `deploy/compose/certs/<имя>/tls.crt` и `tls.key`. Процесс с UID/GID `65532:65532` должен читать конфиг и оба файла. Для ключа достаточно группы `65532` и режима `0640`. Монтируй весь каталог `certs` только для чтения: тогда после замены файлов через `rename` прокси подхватит новую пару без рестарта (по умолчанию в течение минуты). Как получать их certbot'ом, описано в разделе про сертификаты ниже.
 
 ```bash
 echo 'COMPOSE_FILE=compose.tls.yaml' >> .env
@@ -245,7 +245,9 @@ $EDITOR config.tls.yaml
 docker compose up -d
 ```
 
-Конфиг читается один раз при старте, после правки нужен `docker compose restart dumbwaiter`. Admin-порт 9090 опубликован только на `127.0.0.1`, в варианте с Caddy там же HTTP-порт 8080. Метрики с хоста забирает vmagent или Prometheus по `http://127.0.0.1:9090/metrics`. С хоста удобно проверять `curl http://127.0.0.1:9090/readyz` и `curl -sI -H 'Host: example.com' http://127.0.0.1:8080/`. Если на сервере уже стоит nginx, можно поднять только прокси (`docker compose up -d dumbwaiter`) и проксировать на `127.0.0.1:8080`. Healthcheck в compose не задан: в distroless-образе нет ни shell, ни curl.
+Конфиг читается один раз при старте, после правки нужен `docker compose restart dumbwaiter`. Admin-порт 9090 опубликован только на `127.0.0.1`, в варианте с Caddy там же HTTP-порт 8080. Метрики с хоста забирает vmagent или Prometheus по `http://127.0.0.1:9090/metrics`. С хоста удобно проверять `curl http://127.0.0.1:9090/readyz` и `curl -sI -H 'Host: example.com' http://127.0.0.1:8080/`. Если на сервере уже стоит nginx, можно поднять только прокси (`docker compose up -d dumbwaiter`) и проксировать на `127.0.0.1:8080`. В образе нет ни shell, ни `curl`, поэтому пробы выполняй снаружи, а логи смотри через `docker compose logs dumbwaiter`. Успешный `/readyz` не проверяет доступ к S3: запроси через прокси известный объект.
+
+Для **исходящего HTTPS к S3** с частным CA добавь в сервис `dumbwaiter` монтирование `./ca.pem:/etc/dumbwaiter/ca.pem:ro` в `volumes` и `SSL_CERT_FILE: /etc/dumbwaiter/ca.pem` в `environment`. В PEM нужны доверенные сертификаты, не закрытый ключ. Если нужны и публичные корни, объедини их с частными в одном файле. Пересоздай контейнер. Для публично доверенного сертификата S3 эти настройки не нужны.
 
 ## systemd
 
@@ -483,6 +485,10 @@ golangci-lint и govulncheck ставятся в `./bin` запиненных в
 
 Версия везде одна и без `v`: бинарник (`-version`, метрика `dumbwaiter_build_info`), образ, версия и `appVersion` чарта, архивы и заголовок релиза. Букву `v` несёт только git-тег `v1.2.0`, этого требуют Go-модули. Чарту `v` запрещает и сам Helm: такая версия не проходит SemVer2, и без явного `--version` Helm её не находит.
 
+Сборочный образ `golang:1.27` закреплён по digest, его обновляет Dependabot. В финальный `scratch` из него попадают только `/dumbwaiter` и `/etc/ssl/certs/ca-certificates.crt`. Новый набор CA попадёт в контейнер после обновления digest и пересборки dumbwaiter. Процесс работает от `65532:65532` без `/etc/passwd` и `/etc/group`. В образе нет `/tmp` и базы часовых поясов, а `/etc/resolv.conf` и `/etc/hosts` предоставляет контейнерный рантайм. Порты: 8080 (HTTP), 8443/TCP и 8443/UDP (HTTPS и HTTP/3), 9090 (admin).
+
+В CI на обеих архитектурах `bash scripts/test-image.sh` проверяет уже собранный образ (`IMAGE` и `VERSION`), включая отказ при недоверенном CA и чтение объекта из локального RustFS по HTTPS с `SSL_CERT_FILE`.
+
 ## Релизы
 
 [История изменений и инструкции по обновлению](CHANGELOG.md) по версиям, начиная с `0.1.0`.
@@ -490,8 +496,6 @@ golangci-lint и govulncheck ставятся в `./bin` запиненных в
 Релиз собирает `.github/workflows/release.yaml` по тегу `vX.Y.Z` на коммите из `main`. Перед тегом `make set-version VERSION=X.Y.Z` выставляет версию в файлах репозитория, иначе workflow выдаст предупреждение (артефакты всё равно получат версию из тега). Сначала прогоняется весь CI, затем публикуются архивы с бинарниками для linux и darwin, образ `ghcr.io/jtprogru/dumbwaiter:X.Y.Z` для amd64 и arm64 и чарт `oci://ghcr.io/jtprogru/charts/dumbwaiter` версии `X.Y.Z`. Release notes берутся из сообщения аннотированного тега, без него GoReleaser соберёт их из коммитов. Релиз вручную создавать не нужно, его делает workflow.
 
 У каждого артефакта есть подписанная attestation, образ и чарт дополнительно подписаны cosign. Команды проверки есть в описании каждого релиза.
-
-Образ собирается на `golang:1.27` и запускается на `gcr.io/distroless/static-debian12:nonroot`, оба закреплены по digest, а обновляет их Dependabot. Порты: 8080 (HTTP), 8443/TCP и 8443/UDP (HTTPS и HTTP/3), 9090 (admin).
 
 ## Чего нет и не планируется
 

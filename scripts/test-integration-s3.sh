@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-image=rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
+image=$(<scripts/rustfs-image.txt)
 tmp=$(mktemp -d)
 cleanup() {
   if [[ -s $tmp/cid ]]; then
