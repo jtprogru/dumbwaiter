@@ -41,8 +41,7 @@ archives:
     # The version in the name is what the binary inside prints.
     name_template: '{{ .ProjectName }}_{{ trimprefix .Summary "v" }}_{{ .Os }}_{{ .Arch }}'
     wrap_in_directory: true
-    # Paths are kept, so the systemd install steps from the README work from
-    # the unpacked directory as they do from a clone.
+    # Keep the documentation links and systemd installation paths intact.
     files:
       - src: LICENSE
         info: &commit-mtime
@@ -52,6 +51,12 @@ archives:
       - src: README.md
         info: *commit-mtime
       - src: CHANGELOG.md
+        info: *commit-mtime
+      - src: SECURITY.md
+        info: *commit-mtime
+      - src: docs/*.md
+        info: *commit-mtime
+      - src: docs/reports/*.md
         info: *commit-mtime
       - src: config.example.yaml
         info: *commit-mtime
