@@ -30,7 +30,9 @@ Out of scope:
 
 ## Security contracts
 
-Run `make check-security` with Go, Python 3, Helm and kubectl. The CI job **Security contracts** is independent of coverage. After the first successful run, the repository owner can require that check in branch protection. The workflow does not change repository settings.
+Pull requests to `main` must pass **Security contracts** from GitHub Actions. Passing the coverage check does not satisfy this requirement.
+
+To run the check locally, use `make check-security` with Go, Python 3, Helm and kubectl.
 
 `scripts/security_gate.py` lists required package/test pairs. The check requires explicit passes in `go test -json`, rejects skips (including subtests), and propagates command failures. `make check-network-policies` requires both render tools. To diagnose a failure, run the named test with `go test -v -count=1 -run '^TestName$' ./internal/package` (set `REQUIRE_DEPLOY_TOOLS=1` for `./internal/deploytest`). Use only synthetic fixtures and review diagnostics privately.
 
