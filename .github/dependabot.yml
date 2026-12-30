@@ -1,4 +1,4 @@
-# Weekly updates for Go modules, GitHub Actions and base images.
+# Weekly updates for Go modules, GitHub Actions and container images.
 #
 # Commit prefixes follow the repository's Conventional Commits: build(deps)
 # for what ends up in the binary or the image, ci(deps) for workflows. The
@@ -40,8 +40,8 @@ updates:
       prefix: ci
       include: scope
 
-  # golang and distroless in the Dockerfile, pinned by digest. Dependabot
-  # also picks up a rebuilt image under the same tag.
+  # The pinned Go builder also supplies the runtime CA bundle.
+  # Dependabot picks up rebuilds under the same tag.
   - package-ecosystem: docker
     directory: /
     schedule:
