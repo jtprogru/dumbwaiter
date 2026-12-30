@@ -32,7 +32,14 @@ docker compose up -d
 
 The proxy reads its configuration only at startup. After editing it, run `docker compose restart dumbwaiter`. The admin port (9090) is published only on `127.0.0.1`. The Caddy setup also publishes the HTTP port (8080) there. On the host, vmagent or Prometheus can scrape `http://127.0.0.1:9090/metrics`. To check the service from the host, run `curl http://127.0.0.1:9090/readyz` and `curl -sI -H 'Host: example.com' http://127.0.0.1:8080/`. If the server already runs nginx, you can start just the proxy (`docker compose up -d dumbwaiter`) and point nginx at `127.0.0.1:8080`. The image contains neither a shell nor `curl`, so run probes from outside the container and view logs with `docker compose logs dumbwaiter`. A successful `/readyz` check does not verify S3 access: request a known object through the proxy.
 
-For **outbound HTTPS to S3** with a private CA, add `./ca.pem:/etc/dumbwaiter/ca.pem:ro` to `volumes` and `SSL_CERT_FILE: /etc/dumbwaiter/ca.pem` to `environment` in the `dumbwaiter` service. The PEM file must contain trusted certificates, not a private key. If you also need public root certificates, combine them with the private roots in the same file. Recreate the container. These settings are unnecessary if S3 uses a publicly trusted certificate.
+### Trusted CAs for S3
+
+For outbound HTTPS to S3, you can change the trusted CAs without rebuilding the image. Put trusted CA certificates only (no private keys) in `ca.pem` next to the Compose file. Make it readable by `65532:65532`. Choose one option for the `dumbwaiter` service:
+
+- **Add a private CA:** add `./ca.pem:/etc/dumbwaiter/ca.pem:ro` to `volumes` and `SSL_CERT_FILE: /etc/dumbwaiter/ca.pem` to `environment`. Go also reads `/etc/ssl/certs`, so the built-in roots remain trusted in this image.
+- **Replace the built-in bundle:** add `./ca.pem:/etc/ssl/certs/ca-certificates.crt:ro` to `volumes` instead, without `SSL_CERT_FILE`. Include every root you need in `ca.pem`, including any public roots.
+
+After changing the mount or rotating the CA, run `docker compose up -d --force-recreate dumbwaiter` and fetch a known object through the proxy from each S3 endpoint. For Kubernetes, see [Helm and Kustomize](kubernetes.md#trusted-cas-for-s3).
 
 ## systemd
 
