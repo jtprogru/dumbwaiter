@@ -8,9 +8,29 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
+**dumbwaiter 0.5.0** переходит на контейнерный образ `scratch` и ограничивает время чтения заголовков в каждом потоке HTTP/3. В архивы выпуска теперь входит документация на английском и русском языках.
+
+### Обновление с 0.4.0
+
+- **Несовместимое изменение для контейнеров:** в `scratch` нет `/etc/passwd` и `/etc/group`. Убери `--user nonroot:nonroot` из `docker run` или `user: nonroot:nonroot` из Compose либо замени имя на `65532:65532`. Штатные Compose, Helm и Kustomize менять не нужно. В отличие от прежнего образа distroless, в новом нет `/tmp` и базы часовых поясов. [PR #36](https://github.com/jtprogru/dumbwaiter/pull/36)
+- Набор корневых CA теперь берётся из сборочного образа Go. После обновления прочитай через прокси по HTTPS известный объект из каждого бакета S3. Ни `-check`, ни `/readyz` к S3 не обращаются. Как добавить или заменить доверенные CA без пересборки образа, см. в инструкциях для [Compose](docs/host.ru.md#доверенные-ca-для-s3) и [Kubernetes](docs/kubernetes.ru.md#доверенные-ca-для-s3). [PR #43](https://github.com/jtprogru/dumbwaiter/pull/43)
+
+### Исправлено
+
+- Если HTTP/3 завершается в dumbwaiter, `server.read_header_timeout` (по умолчанию 10 с) теперь ограничивает время чтения заголовков запроса в каждом потоке. Если заголовки не пришли целиком, сервер сбрасывает только этот поток. Соединение остаётся доступным, а время скачивания файла этот таймаут не ограничивает. [PR #40](https://github.com/jtprogru/dumbwaiter/pull/40)
+
+### Добавлено
+
+- `make test-integration-cni` проверяет изоляцию admin-порта для Helm и Kustomize в одноразовом кластере kind с Cilium. Сетевые политики не менялись. Отдельный [отчёт о проверке в кластере](docs/reports/cni-2026-12-30.ru.md) относится к образу `0.4.0`. [PR #41](https://github.com/jtprogru/dumbwaiter/pull/41)
+- [Руководства и отчёты](docs/README.ru.md) по умолчанию открываются на английском, рядом есть русские версии. CI проверяет локальные ссылки и языковые пары, предупреждает о расхождении переводов. [PR #42](https://github.com/jtprogru/dumbwaiter/pull/42)
+
 ### Изменено
 
-- Финальный образ перешёл с distroless на `scratch`. В нём нет `/etc/passwd` и `/etc/group`: если задаёшь `docker run --user nonroot:nonroot` или `user: nonroot:nonroot` в Compose, убери переопределение или замени имя на `65532:65532`. Штатные Compose, Helm и Kustomize менять не нужно. Набор корневых CA для S3 теперь берётся из сборочного образа Go и может отличаться от прежнего. После обновления проверь чтение объекта по HTTPS: `/readyz` к S3 не обращается.
+- В Helm, Kustomize и Compose закреплена версия `0.5.0`. Docker повторно использует слой с Go-модулями и после загрузки зависимостей компилирует бинарник без доступа к сети. [PR #35](https://github.com/jtprogru/dumbwaiter/pull/35)
+- Обновлены AWS SDK for Go v2 `1.50.0 → 1.51.2`, smithy-go `1.30.1 → 1.32.0`, quic-go `0.66.0 → 0.67.0`, CodeQL Actions `4.39.5 → 4.39.7` и digest сборочного образа `golang:1.27`. (`cf6a13c`, `0c6bc1a`, `f7ef7bb`)
+- В документации описана обязательная проверка `Security contracts`. Тесты сервера теперь сверяют точные значения метрик и выводят связанные ряды при ошибке. Формат `/metrics` не менялся. (`e4910e1`, `95719ac`)
 
 ## [0.4.0] - 2026-12-29
 
@@ -124,7 +144,8 @@
 - Настроены CodeQL, govulncheck, zizmor, Dependency Review и OpenSSF Scorecard. (`3c2653e`, `1a7a931`)
 - Базовые образы закреплены по digest. Добавлена политика безопасности с порядком сообщения об уязвимостях. [PR #2](https://github.com/jtprogru/dumbwaiter/pull/2) (`df63a06`, `9a143fa`, `7662cb7`)
 
-[Unreleased]: https://github.com/jtprogru/dumbwaiter/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/jtprogru/dumbwaiter/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/jtprogru/dumbwaiter/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/jtprogru/dumbwaiter/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/jtprogru/dumbwaiter/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jtprogru/dumbwaiter/compare/v0.1.0...v0.2.0
