@@ -1,17 +1,19 @@
 # dumbwaiter
 
-**dumbwaiter** раздаёт статические сайты из S3-совместимого хранилища. По заголовку `Host` прокси выбирает сайт, бакет и префикс. Один процесс может обслуживать несколько доменов, в том числе из разных хранилищ.
+English · [Русский](README.ru.md)
 
-- Поддерживает `GET` и `HEAD`, диапазоны байтов, условные запросы и сжатые объекты.
-- Отдаёт `index.html` для каталогов, поддерживает SPA и собственные страницы `404`.
-- Читает публичные бакеты анонимно, а для закрытых подписывает запросы по SigV4.
-- Работает за Ingress, Gateway или Caddy либо сам обслуживает TLS, HTTP/2 и HTTP/3.
+**dumbwaiter** serves static sites from S3-compatible storage. The proxy uses the `Host` header to select a site, bucket and prefix. A single process can serve multiple domains, even across different storage providers.
 
-## Быстрый старт
+- Supports `GET` and `HEAD`, byte ranges, conditional requests and compressed objects.
+- Serves `index.html` for directories and supports single-page apps and custom `404` pages.
+- Reads public buckets anonymously and signs requests to private buckets with SigV4.
+- Runs behind an Ingress, Gateway or Caddy, or handles TLS, HTTP/2 and HTTP/3 directly.
 
-Скачай и распакуй [релиз](https://github.com/jtprogru/dumbwaiter/releases) или собери бинарник из исходников: `make build && cd dist` (Go 1.26+, GNU Make).
+## Quick start
 
-Рядом с бинарником создай `config.yaml`. В примере `localhost` обслуживается из публичного бакета. Укажи свой endpoint, регион и бакет с файлом `index.html` в корне. Для закрытого бакета см. [настройку ключей S3](docs/configuration.md#минимальный-конфиг).
+Download and unpack a [release](https://github.com/jtprogru/dumbwaiter/releases) or build from source with `make build && cd dist` (Go 1.26+, GNU Make).
+
+Create `config.yaml` next to the binary. This example serves `localhost` from a public bucket. Set your endpoint, region and bucket name, and put `index.html` at the root of the bucket. For a private bucket, see [how to set S3 credentials](docs/configuration.md#minimal-configuration).
 
 ```yaml
 server:
@@ -29,19 +31,19 @@ sites:
 ./dumbwaiter -config config.yaml
 ```
 
-В другом терминале проверь готовность процесса и чтение объекта:
+In another terminal, check that the process is ready and can read the object:
 
 ```sh
 curl -fsS http://127.0.0.1:9090/readyz
 curl -fsS -H 'Host: localhost' http://127.0.0.1:8080/
 ```
 
-`-check` и `/readyz` не проверяют доступ к S3. Второй запрос должен вернуть содержимое `index.html`. На admin-порту `9090` нет аутентификации. Не открывай его в Интернет.
+Neither `-check` nor `/readyz` checks S3 access. The second request should return the contents of `index.html`. The admin port (`9090`) has no authentication. Do not expose it to the Internet.
 
-## [Документация](docs/README.md)
+## [Documentation](docs/README.md)
 
-- [Настройка сайтов, S3 и лимитов](docs/configuration.md) · [Все параметры YAML](config.example.yaml)
-- [Kubernetes: Helm и Kustomize](docs/kubernetes.md) · [Проверка изоляции admin-порта](docs/cni.md)
-- [Docker Compose, systemd и сертификаты](docs/host.md)
-- [Метрики](docs/metrics.md) · [Локальный стенд без S3](docs/monitoring.md) · [Нагрузка k6](docs/load-testing.md)
-- [Сборка, тесты и релизы](docs/development.md) · [История изменений](CHANGELOG.md) · [Безопасность](SECURITY.md) · [Лицензия](LICENSE)
+- [Sites, S3 and limits](docs/configuration.md) · [YAML reference](config.example.yaml)
+- [Kubernetes: Helm and Kustomize](docs/kubernetes.md) · [Verifying admin port isolation](docs/cni.md)
+- [Docker Compose, systemd and certificates](docs/host.md)
+- [Metrics](docs/metrics.md) · [Local stack without S3](docs/monitoring.md) · [Load testing with k6](docs/load-testing.md)
+- [Builds, tests and releases](docs/development.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [License](LICENSE)

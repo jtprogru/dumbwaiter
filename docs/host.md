@@ -1,26 +1,28 @@
-# Установка на отдельный сервер
+# Installing on a standalone server
 
-[Документация](README.md)
+English · [Русский](host.ru.md)
 
-Выбери [Docker Compose](#docker-compose) для запуска в контейнерах или [systemd](#systemd) для установки бинарника. Если TLS завершает сам dumbwaiter, до первого запуска [подготовь сертификаты](#сертификаты-вне-kubernetes).
+[Documentation](README.md)
+
+Choose [Docker Compose](#docker-compose) to run in containers or [systemd](#systemd) to install the binary. If dumbwaiter terminates TLS itself, [prepare the certificates](#certificates-outside-kubernetes) before the first start.
 
 ## Docker Compose
 
-Для одного сервера в `deploy/compose` есть два варианта.
+`deploy/compose` provides two options for a single server.
 
-`compose.yaml` ставит перед прокси Caddy. Caddy сам получает сертификаты Let's Encrypt, редиректит HTTP на HTTPS и отдаёт HTTP/2 и HTTP/3, а прокси получает plain HTTP по внутренней сети compose. Это самый простой путь, кроме A-записи на сервер ничего не нужно:
+`compose.yaml` puts Caddy in front of the proxy. Caddy automatically obtains Let's Encrypt certificates, redirects HTTP to HTTPS, and serves HTTP/2 and HTTP/3. It forwards requests to the proxy over plain HTTP on the internal Compose network. This is the simplest option: all you need is an A record pointing to the server.
 
 ```bash
 cd deploy/compose
-cp .env.example .env    # S3-ключи, домены для Caddy, тег образа
-$EDITOR config.yaml     # сайты и бакеты
+cp .env.example .env    # S3 credentials, domains for Caddy, image tag
+$EDITOR config.yaml     # sites and buckets
 docker compose up -d
 docker compose logs -f dumbwaiter
 ```
 
-Домены перечисляются дважды: в `config.yaml` для маршрутизации и в `SITE_DOMAINS` в `.env` для сертификатов. Caddy передаёт `Host` как есть, так что сайты различаются так же, как без него. В access-логе прокси в поле `remote` будет адрес Caddy, а не клиента.
+List the domains twice: in `config.yaml` for routing and in `SITE_DOMAINS` in `.env` for certificates. Caddy forwards `Host` unchanged, so the proxy selects sites just as it would without Caddy. The `remote` field in the proxy's access log shows Caddy's address rather than the client's.
 
-`compose.tls.yaml` обходится без Caddy: прокси сам слушает 80/TCP, 443/TCP и 443/UDP. Для входящего TLS положи сертификат и ключ в `deploy/compose/certs/<имя>/tls.crt` и `tls.key`. Процесс с UID/GID `65532:65532` должен читать конфиг и оба файла. Для ключа достаточно группы `65532` и режима `0640`. Монтируй весь каталог `certs` только для чтения: тогда после замены файлов через `rename` прокси подхватит новую пару без рестарта (по умолчанию в течение минуты). Как получать их certbot'ом, описано в разделе про сертификаты ниже.
+`compose.tls.yaml` runs without Caddy: the proxy listens directly on 80/TCP, 443/TCP, and 443/UDP. For incoming TLS connections, put the certificate in `deploy/compose/certs/<name>/tls.crt` and the key in `tls.key` in the same directory. The process running as UID/GID `65532:65532` must be able to read the configuration and both files. Group `65532` and mode `0640` are sufficient for the key. Mount the entire `certs` directory read-only so that when you replace the files using `rename`, the proxy picks up the new pair without restarting (within a minute by default). The certificates section below explains how to obtain them with certbot.
 
 ```bash
 echo 'COMPOSE_FILE=compose.tls.yaml' >> .env
@@ -28,21 +30,21 @@ $EDITOR config.tls.yaml
 docker compose up -d
 ```
 
-Конфиг читается один раз при старте, после правки нужен `docker compose restart dumbwaiter`. Admin-порт 9090 опубликован только на `127.0.0.1`, в варианте с Caddy там же HTTP-порт 8080. Метрики с хоста забирает vmagent или Prometheus по `http://127.0.0.1:9090/metrics`. С хоста удобно проверять `curl http://127.0.0.1:9090/readyz` и `curl -sI -H 'Host: example.com' http://127.0.0.1:8080/`. Если на сервере уже стоит nginx, можно поднять только прокси (`docker compose up -d dumbwaiter`) и проксировать на `127.0.0.1:8080`. В образе нет ни shell, ни `curl`, поэтому пробы выполняй снаружи, а логи смотри через `docker compose logs dumbwaiter`. Успешный `/readyz` не проверяет доступ к S3: запроси через прокси известный объект.
+The proxy reads its configuration only at startup. After editing it, run `docker compose restart dumbwaiter`. The admin port (9090) is published only on `127.0.0.1`. The Caddy setup also publishes the HTTP port (8080) there. On the host, vmagent or Prometheus can scrape `http://127.0.0.1:9090/metrics`. To check the service from the host, run `curl http://127.0.0.1:9090/readyz` and `curl -sI -H 'Host: example.com' http://127.0.0.1:8080/`. If the server already runs nginx, you can start just the proxy (`docker compose up -d dumbwaiter`) and point nginx at `127.0.0.1:8080`. The image contains neither a shell nor `curl`, so run probes from outside the container and view logs with `docker compose logs dumbwaiter`. A successful `/readyz` check does not verify S3 access: request a known object through the proxy.
 
-Для **исходящего HTTPS к S3** с частным CA добавь в сервис `dumbwaiter` монтирование `./ca.pem:/etc/dumbwaiter/ca.pem:ro` в `volumes` и `SSL_CERT_FILE: /etc/dumbwaiter/ca.pem` в `environment`. В PEM нужны доверенные сертификаты, не закрытый ключ. Если нужны и публичные корни, объедини их с частными в одном файле. Пересоздай контейнер. Для публично доверенного сертификата S3 эти настройки не нужны.
+For **outbound HTTPS to S3** with a private CA, add `./ca.pem:/etc/dumbwaiter/ca.pem:ro` to `volumes` and `SSL_CERT_FILE: /etc/dumbwaiter/ca.pem` to `environment` in the `dumbwaiter` service. The PEM file must contain trusted certificates, not a private key. If you also need public root certificates, combine them with the private roots in the same file. Recreate the container. These settings are unnecessary if S3 uses a publicly trusted certificate.
 
 ## systemd
 
-Для установки без контейнеров в `deploy/systemd` лежат unit, конфиг, env-файл для ключей и описание системного пользователя. Сервис работает от пользователя `dumbwaiter` в sandbox systemd: файловая система доступна только на чтение, из capabilities оставлен только `CAP_NET_BIND_SERVICE`, чтобы слушать 80 и 443 без root. Конфиг по умолчанию рассчитан на TLS в самом прокси. Если перед ним будет nginx или Caddy на том же хосте, убери `server.https` и `redirect_to_https`, а `server.http.addr` поставь `127.0.0.1:8080`.
+For a container-free installation, `deploy/systemd` includes a unit file, a configuration file, an environment file for credentials, and a system user definition. The service runs as the `dumbwaiter` user in a systemd sandbox with a read-only filesystem. It retains only `CAP_NET_BIND_SERVICE` so it can listen on ports 80 and 443 without root privileges. The default configuration assumes the proxy terminates TLS. If nginx or Caddy will run in front of it on the same host, remove `server.https` and `redirect_to_https` and set `server.http.addr` to `127.0.0.1:8080`.
 
-Бинарник статический, его можно собрать где угодно:
+The binary is statically linked, so you can build it anywhere:
 
 ```bash
 GOOS=linux GOARCH=amd64 make build DIST_DIR=dist/linux-amd64
 ```
 
-На сервере выполни команды из корня репозитория. Если используешь распакованный [релиз](https://github.com/jtprogru/dumbwaiter/releases), в первой команде замени `dist/linux-amd64/dumbwaiter` на `./dumbwaiter`.
+On the server, run these commands from the repository root. If you're using an unpacked [release](https://github.com/jtprogru/dumbwaiter/releases), replace `dist/linux-amd64/dumbwaiter` with `./dumbwaiter` in the first command.
 
 ```bash
 sudo install -m 0755 dist/linux-amd64/dumbwaiter /usr/local/bin/dumbwaiter
@@ -55,11 +57,11 @@ sudo install -m 0644 deploy/systemd/dumbwaiter.service /etc/systemd/system/dumbw
 sudo install -m 0644 deploy/host/sysctl.conf /etc/sysctl.d/90-dumbwaiter.conf
 sudo sysctl --system
 
-sudoedit /etc/dumbwaiter/dumbwaiter.env   # раскомментировать и заполнить S3-ключи
-sudoedit /etc/dumbwaiter/config.yaml      # сайты, бакеты, пути к сертификатам
+sudoedit /etc/dumbwaiter/dumbwaiter.env   # uncomment and set both S3 credentials
+sudoedit /etc/dumbwaiter/config.yaml      # sites, buckets, certificate paths
 ```
 
-Сертификаты должны появиться до первого запуска, иначе прокси не стартует. Как их получить, описано в следующем разделе. Когда они на месте:
+The certificates must be in place before the first start or the proxy will fail to start. The next section explains how to obtain them. Once they're in place, run:
 
 ```bash
 sudo systemctl daemon-reload
@@ -67,20 +69,20 @@ sudo systemctl enable --now dumbwaiter
 journalctl -u dumbwaiter -f
 ```
 
-`EnvironmentFile` systemd читает от root до сброса привилегий, поэтому файл с ключами остаётся `0600 root`. Для поставляемого конфига раскомментируй и заполни оба ключа: незаданная или пустая переменная остановит запуск.
+systemd reads `EnvironmentFile` as root before dropping privileges, so the credentials file can remain `0600 root`. For the supplied configuration, uncomment and set both credentials. An unset or empty variable prevents startup.
 
-## Сертификаты вне Kubernetes
+## Certificates outside Kubernetes
 
-ACME прокси сам не умеет, сертификаты ему приносит certbot. Хук `deploy/host/certbot-deploy-hook.sh` после каждого выпуска копирует `fullchain.pem` и `privkey.pem` туда, откуда их читает прокси, и выставляет группу. Копировать приходится потому, что certbot держит ключи доступными только root. Прокси перечитывает файлы раз в `reload_interval`, так что продление обходится без рестарта.
+The proxy does not implement ACME itself. Instead, certbot supplies the certificates. After each issuance, `deploy/host/certbot-deploy-hook.sh` copies `fullchain.pem` and `privkey.pem` to the location where the proxy reads them and sets their group. The copies are necessary because certbot restricts key access to root. The proxy rereads the files every `reload_interval`, so renewals do not require a restart.
 
 ```bash
 sudo install -m 0755 deploy/host/certbot-deploy-hook.sh /etc/letsencrypt/renewal-hooks/deploy/dumbwaiter
 sudo certbot certonly --standalone -d example.com -d www.example.com
 ```
 
-По умолчанию хук пишет в `/etc/dumbwaiter/tls/<имя>/` с группой `dumbwaiter`, как ждёт конфиг для systemd. Для compose поправь в установленном хуке `TLS_DIR` на абсолютный путь к `deploy/compose/certs` и `TLS_GROUP` на `65532`. Имя каталога совпадает с именем сертификата в certbot, обычно это первый домен.
+By default, the hook writes to `/etc/dumbwaiter/tls/<name>/` with group `dumbwaiter`, as the systemd configuration expects. For Compose, edit the installed hook: set `TLS_DIR` to the absolute path to `deploy/compose/certs` and `TLS_GROUP` to `65532`. The directory name matches the certificate name in certbot, usually the first domain.
 
-Первый выпуск через `--standalone` проходит, пока прокси не запущен и порт 80 свободен. При продлении порт 80 уже занят прокси, а раздавать файлы челленджа с диска он не умеет, так что HTTP-01 не пройдёт. Надёжный выход: DNS-01 через плагин certbot для своего DNS-провайдера, тогда прокси в выпуске вообще не участвует, как и с cert-manager в Kubernetes. Выход попроще: останавливать прокси на время продления. Это пара секунд простоя раз в два месяца, certbot вызывает pre- и post-хуки, только когда сертификат действительно продлевается:
+Initial issuance with `--standalone` works while the proxy is stopped and port 80 is free. At renewal time, the proxy already occupies port 80 and cannot serve challenge files from disk, so HTTP-01 will fail. The reliable option is DNS-01 with the certbot plugin for your DNS provider. This keeps the proxy out of the issuance process entirely, just like cert-manager in Kubernetes. A simpler option is to stop the proxy during renewal. This means a couple of seconds of downtime every two months. Certbot runs the pre- and post-hooks only when a certificate is due for renewal:
 
 ```bash
 printf '#!/bin/sh\nsystemctl stop dumbwaiter\n' | sudo tee /etc/letsencrypt/renewal-hooks/pre/dumbwaiter
@@ -89,6 +91,6 @@ sudo chmod 0755 /etc/letsencrypt/renewal-hooks/pre/dumbwaiter /etc/letsencrypt/r
 sudo certbot renew --dry-run
 ```
 
-Для compose в хуках вместо `systemctl` нужен `docker compose -f /путь/к/compose.tls.yaml stop dumbwaiter` и `start dumbwaiter`. Если всё это не хочется настраивать, бери вариант compose с Caddy.
+For Compose, replace `systemctl` in the hooks with `docker compose -f /path/to/compose.tls.yaml stop dumbwaiter` and the corresponding `start dumbwaiter` command. To skip this setup, use the Compose option with Caddy.
 
-quic-go и в прокси, и в Caddy хочет UDP-буферы около 7 МБ и без них предупреждает при старте. На сервере это лечится `deploy/host/sysctl.conf` в `/etc/sysctl.d/`, изнутри контейнера эти параметры не поднять.
+Both the proxy and Caddy use quic-go, which needs UDP buffers of about 7 MB and logs a warning at startup if they are too small. On the server, install `deploy/host/sysctl.conf` in `/etc/sysctl.d/` to fix this. You cannot raise these limits from inside the container.

@@ -1,39 +1,42 @@
-# Локальный мониторинг
+# Local monitoring
 
-[Документация](README.md)
+English · [Русский](monitoring.ru.md)
 
-Локальный стенд: vmagent → VictoriaMetrics,
-Vector → VictoriaLogs, Grafana и vmalert. Production-конфиги в `deploy/compose`
-не меняются. Приложение собирается из текущего checkout.
+[Documentation](README.md)
 
-**Только для доверенной машины:** Vector получает доступ к Docker API через сокет, даже если он смонтирован с `:ro`. См. [ограничения](#безопасность-хранение-ограничения).
+The local stack runs vmagent → VictoriaMetrics, Vector → VictoriaLogs, Grafana
+and vmalert. It builds the application from the current checkout and leaves
+production configurations in `deploy/compose` unchanged.
 
-## Запуск
+**Use only on a trusted machine:** Vector can access the Docker API through the socket even when you mount it with `:ro`. See [limitations](#security-storage-and-limitations).
 
-Нужны Docker Engine/Desktop с Compose v2, Python 3 и `make`. Для скачивания
-образов и первого запуска Grafana нужен Интернет: Logs datasource plugin
-устанавливается синхронно, его версия закреплена. Отдельная установка Go для
-`obs-*` не требуется — приложение собирается внутри Docker.
+## Start the stack
 
-Из корня репозитория:
+You need Docker Engine or Docker Desktop with Compose v2, Python 3 and `make`.
+You need internet access to pull images and start Grafana for the first time:
+Grafana installs a pinned version of the Logs data source plugin synchronously.
+The `obs-*` targets build the application inside Docker, so you don't need a
+separate Go installation.
+
+From the repository root:
 
 ```sh
-make obs-check  # валидация Compose, vmagent, Vector, vmalert, unit-тесты алертов
-make obs-up     # сборка приложения и запуск
-make obs-smoke  # дождаться готовности и проверить весь путь данных
+make obs-check  # Validate Compose, vmagent, Vector and vmalert; run alert unit tests
+make obs-up     # Build the application and start the stack
+make obs-smoke  # Wait for readiness and check the entire data path
 ```
 
-| Сервис | URL | Назначение |
+| Service | URL | Purpose |
 |---|---|---|
-| Grafana | http://localhost:3333 | `admin` / `admin`, папка `dumbwaiter` |
-| dumbwaiter | http://localhost:8080 | локальный сайт; Host должен быть `localhost` |
-| Admin | http://localhost:9090/metrics | метрики, `/healthz`, `/readyz` |
+| Grafana | http://localhost:3333 | `admin` / `admin`, `dumbwaiter` folder |
+| dumbwaiter | http://localhost:8080 | Local site; Host must be `localhost` |
+| Admin | http://localhost:9090/metrics | Metrics, `/healthz`, `/readyz` |
 | VictoriaMetrics | http://localhost:8428/vmui | MetricsQL / PromQL |
-| vmagent | http://localhost:8429/targets | состояние scrape targets |
+| vmagent | http://localhost:8429/targets | Scrape target status |
 | VictoriaLogs | http://localhost:9428/select/vmui | LogsQL |
-| vmalert | http://localhost:8880 | pending/firing алерты; уведомления **не отправляются** |
+| vmalert | http://localhost:8880 | Pending/firing alerts; **no notifications are sent** |
 
-Если порты заняты соседним проектом, экспортируй overrides **перед обеими командами**:
+If another project is using these ports, export the overrides **before running either command**:
 
 ```sh
 export APP_PORT=18080 ADMIN_PORT=19090 GRAFANA_PORT=13333
@@ -43,11 +46,12 @@ make obs-up
 make obs-smoke
 ```
 
-Smoke script использует экспортированные переменные, а не читает `.env`.
-Изменение Grafana admin password в environment не меняет пароль уже созданной
-БД в volume: настрой его через Grafana либо используй прежние credentials.
+The smoke test script uses exported variables and does not read `.env`.
+Changing the Grafana admin password in the environment does not update the
+password in an existing database on the volume. Change it in Grafana or use
+the previous credentials.
 
-## Что запущено
+## What's running
 
 ```text
 client / blackbox ──> dumbwaiter ──> nginx fixture (anonymous GET/HEAD)
@@ -58,35 +62,36 @@ client / blackbox ──> dumbwaiter ──> nginx fixture (anonymous GET/HEAD)
                                Grafana queries both storages
 ```
 
-`fixture` — статический HTTP-сервер с path-style адресами `/demo/key`, **не S3**:
-нет IAM, SigV4, XML AccessDenied и реалистичного поведения хранилища. Он нужен,
-чтобы сразу получить воспроизводимые метрики и логи без секретов и внешних
-бакетов. `/upstream-error.txt` отдаёт upstream 503, который dumbwaiter превращает
-в 502. Production-настройки приложения не затрагиваются.
+`fixture` is a static HTTP server with path-style URLs like `/demo/key`, **not S3**.
+It has no IAM, SigV4, XML AccessDenied responses or realistic storage behavior.
+It lets you generate reproducible metrics and logs right away without secrets
+or external buckets. The upstream returns 503 for `/upstream-error.txt`, which
+dumbwaiter turns into 502. Production application settings are unaffected.
 
-Blackbox каждые 15 секунд делает GET `/probe.txt` через публичный listener,
-проверяет `200` и точное содержимое. Нет SPA/custom-404 fallback. Это проверка
-локальной цепочки proxy → fixture, **не доступности из Интернета и не SLO**.
-Её запросы учитываются в HTTP/S3 counters; в локальном конфиге host `dumbwaiter`
-позволяет отделить их от ручных запросов с host `localhost`.
+Every 15 seconds, Blackbox sends a GET request to `/probe.txt` through the public
+listener and checks for `200` and an exact content match. There is no SPA or
+custom 404 fallback. This tests the local proxy → fixture path, **not internet
+reachability or SLO compliance**. HTTP/S3 counters include these requests. In
+the local configuration, the host `dumbwaiter` distinguishes them from manual
+requests with the host `localhost`.
 
-## Дашборды
+## Dashboards
 
-| Дашборд | На какой вопрос отвечает |
+| Dashboard | What to look for |
 |---|---|
-| Overview / RED | Есть ли трафик, 5xx, обрывы, высокая полная latency, отказы admission? |
-| S3 dependency | Где задержка до заголовков, таймауты, misses, masked AccessDenied? |
-| Runtime / TLS | CPU в ядрах, RSS/heap, goroutines, FD utilization, GC, срок сертификатов |
-| Logs | Что произошло с запросом: status, outcome, path, duration_ms; ошибки доставки логов |
-| Monitoring health | Работают ли scraper/хранилища/rules, растут ли очереди и потери логов? |
-| Load test / k6 | Доставлен ли целевой RPS, чем отличаются клиент/сервер, где задержка и saturation? |
+| Overview / RED | Traffic, 5xx responses, aborted requests, high end-to-end latency and admission rejections |
+| S3 dependency | Time to response headers, timeouts, misses and masked AccessDenied errors |
+| Runtime / TLS | CPU in cores, RSS/heap, goroutines, FD utilization, GC and certificate expiry |
+| Logs | What happened to a request: status, outcome, path, duration_ms; log delivery errors |
+| Monitoring health | Scraper, storage and rule health; growing queues and increasing log loss |
+| Load test / k6 | Achieved vs target RPS, client/server differences, sources of latency and saturation |
 
-Переходы между дашбордами сохраняют время и общие переменные. HTTP-панели
-фильтруются по instance/host/listener, S3 — по instance/bucket. Панели без
-соответствующих labels явно подписаны: например, admission не имеет listener,
-а in-flight — host. Logs и Monitoring health показывают весь локальный стек.
-В Logs детали строки раскрывают структурированные поля; для произвольного
-фильтра используй Explore с datasource VictoriaLogs:
+Dashboard links preserve the time range and shared variables. HTTP panels filter
+by instance/host/listener, S3 panels by instance/bucket. Panels explicitly note
+missing labels: for example, admission has no listener and in-flight has no host.
+Logs and Monitoring health cover the entire local stack. In Logs, expand a row
+to see its structured fields. For custom filters, use Explore with the
+VictoriaLogs data source:
 
 ```text
 {service="dumbwaiter",environment="local"} status:="502"
@@ -94,39 +99,40 @@ Blackbox каждые 15 секунд делает GET `/probe.txt` через �
 {service="dumbwaiter",environment="local"} path:="/probe.txt"
 ```
 
-**Не путай пустую панель с нулём:** lazy counters появляются после первого
-события, TLS отсутствует при plain HTTP, квантиль без наблюдений не определён.
-Доля ошибок равна нулю при существующем трафике без ошибок; отсутствие
-телеметрии и отсутствие трафика не превращаются в «100% успешно».
-HTTP latency включает передачу тела, а `200` не гарантирует её успех.
-Подробности: [аудит метрик](reports/metrics-audit.md).
+**An empty panel does not mean zero:** lazy counters appear after the first
+event, plain HTTP produces no TLS metrics, and a quantile is undefined without
+observations. The error rate is zero when there is traffic but no errors.
+Neither missing telemetry nor a lack of traffic counts as “100% success.”
+HTTP latency includes body transfer, and `200` does not guarantee that the
+transfer succeeded. See the [metrics audit](reports/metrics-audit.md).
 
-JSON генерируется из `scripts/monitoring-dashboards.py`, но хранится в git:
+`scripts/monitoring-dashboards.py` generates the dashboard JSON, which is checked into Git:
 
 ```sh
-make obs-dashboards  # после изменения генератора
-make obs-check      # также проверяет, что JSON не устарел
+make obs-dashboards  # Run after changing the generator
+make obs-check      # Also checks that the JSON is up to date
 ```
 
-Используется встроенный Grafana Prometheus datasource для VictoriaMetrics
-(без дополнительного metrics plugin); LogsQL требует закреплённого плагина
-VictoriaLogs. Grafana автоматически подхватывает изменения JSON примерно за
-10 секунд. Изменение datasource provisioning требует перезапуска Grafana.
+Grafana uses its built-in Prometheus data source for VictoriaMetrics (no extra
+metrics plugin). LogsQL requires the pinned VictoriaLogs plugin. Grafana picks
+up JSON changes automatically in about 10 seconds. Restart Grafana after
+changing data source provisioning.
 
-## Нагрузка k6: фоновая и ручная
+## Background and manual k6 load tests
 
-`make obs-up` не создаёт нагрузку. Для коротких прогонов и 72-часового теста см. [профили k6 и разбор результатов](load-testing.md).
+`make obs-up` does not generate load. For short runs and the 72-hour test, see [k6 profiles and how to interpret the results](load-testing.md).
 
-## Проверки и эксперименты
+## Checks and experiments
 
-`make obs-smoke` проверяет реальные ответы 200/404/405/502, ограничение cardinality
-неизвестных Host, поступление свежего структурированного лога, 9 scrape targets,
-синтетику, datasource health, наличие 6 дашбордов и выполнение всех их запросов.
-Logs-запросы выполняются **через Grafana plugin**. Ошибочный запрос ломает тест;
-пустые результаты TLS/lazy counters допустимы. Скрипт генерирует небольшой
-объём тестового трафика, не нагрузку. CI запускает тот же стек и проверки.
+`make obs-smoke` checks actual 200/404/405/502 responses, the cardinality limit
+for unknown Host values, delivery of a fresh structured log entry, 9 scrape
+targets, synthetic probes, data source health, the presence of 6 dashboards
+and execution of all their queries. Log queries run **through the Grafana
+plugin**. A query error fails the test; empty results for TLS and lazy counters
+are acceptable. The script generates a small amount of test traffic, not a
+load test. CI runs the same stack and checks.
 
-Ручные запросы (подставь другой APP_PORT, если изменён):
+Manual requests (substitute your APP_PORT if you changed it):
 
 ```sh
 curl -i http://localhost:8080/probe.txt
@@ -134,69 +140,74 @@ curl -i http://localhost:8080/missing.txt
 curl -i http://localhost:8080/upstream-error.txt
 ```
 
-Для проверки реакции на отказ **только локального fixture**:
+To test the response to a failure of **only the local fixture**:
 
 ```sh
 docker compose -f deploy/monitoring/compose.yaml stop fixture
-# Через scrape/evaluation delay + 1 минуту DumbwaiterKnownObjectFailed firing.
-# При этом up{job="dumbwaiter"} остаётся 1: процесс жив, пользовательский путь сломан.
+# DumbwaiterKnownObjectFailed fires after the scrape/evaluation delay + 1 minute.
+# up{job="dumbwaiter"} stays at 1: the process is alive but the user request path is broken.
 docker compose -f deploy/monitoring/compose.yaml start fixture
-# Probe и alert восстановятся после следующих scrape/evaluation.
+# The probe recovers and the alert resolves after the next scrape/evaluation.
 ```
 
-Алерты: scrape target down, исчезновение метрик приложения/синтетики, провал
-known-object, сертификат менее 7 дней, ошибки перечитывания TLS. Pending окна
-и восстановление проверяются unit-тестами `deploy/monitoring/alerts/tests.yaml`. Отсутствие TLS
-в локальном HTTP-режиме не вызывает тревогу. Ожидаемые TLS targets в production
-нужно контролировать отдельно: `absent()` для произвольного набора сертификатов
-не заменяет inventory. Нет произвольных latency/5xx порогов, SLO burn-rate или
-Alertmanager; они требуют согласования SLI/целей и маршрута уведомлений.
+Alerts cover a down scrape target, missing application or synthetic probe metrics,
+a failed known-object probe, certificates expiring in less than 7 days and TLS
+reload errors. Unit tests in `deploy/monitoring/alerts/tests.yaml` check pending
+periods and recovery. The absence of TLS in local HTTP mode does not trigger an
+alert. Monitor expected production TLS targets separately: `absent()` for an
+arbitrary set of certificates is no substitute for an inventory. The stack has
+no arbitrary latency/5xx thresholds, SLO burn-rate alerts or Alertmanager.
+These require agreement on SLIs, objectives and notification routing.
 
-## Безопасность, хранение, ограничения
+## Security, storage and limitations
 
-- Все опубликованные порты привязаны к `127.0.0.1`. Admin/VM/VL/vmagent/vmalert
-  не имеют настроенной аутентификации. Не публикуй их в Интернет.
-- **Docker socket даёт Vector высокопривилегированный доступ к Docker daemon.
-  Mount `:ro` не запрещает изменяющие вызовы Docker API.** Этот вариант допустим
-  только на доверенной локальной машине. Для production нужны отдельный
-  log collector или ограниченный Docker API proxy. Фильтр labels ограничивает
-  собираемые логи проектом `dumbwaiter-monitoring` и сервисом `dumbwaiter`, но
-  не является границей доступа. Не переименовывай Compose project через `-p`
-  без изменения фильтра.
-- Access logs содержат path, Host, remote address, user-agent. Query string не
-  записывается; путь тоже может содержать чувствительные данные. Нужны redaction
-  и правила доступа до подключения настоящего пользовательского трафика.
-- Метрики/логи хранятся 7 дней, volumes переживают `obs-down`. Retention по времени
-  **не ограничивает объём диска**. Docker logs ротируются (3 × 10 MB на контейнер),
-  очереди vmagent/Vector ограничены примерно 256 MiB каждая.
-- Vector использует disk buffer после чтения, но Docker log source не даёт
-  exactly-once/replay гарантии: при остановке collector часть логов можно потерять.
-  Приложение стартует после готовности Vector, чтобы не терять startup logs.
-- Нет cAdvisor/node exporter: RSS и CPU — процессные метрики, не процент лимита
-  контейнера; disk/node pressure требуют отдельного мониторинга хоста.
-- TLS/HTTP2/HTTP3, IAM, медленные клиенты и saturation не моделируются default
-  fixture. Соответствующие метрики есть на дашбордах, но это не end-to-end тест
-  этих сценариев; для них остаются Go integration tests и load tests.
+- All published ports bind to `127.0.0.1`. Admin/VM/VL/vmagent/vmalert have no
+  authentication configured. Do not expose them to the internet.
+- **The Docker socket gives Vector highly privileged access to the Docker daemon.
+  A `:ro` mount does not block Docker API calls that change state.** Use this
+  setup only on a trusted local machine. In production, use a separate log
+  collector or a restricted Docker API proxy. The label filter limits log
+  collection to the `dumbwaiter-monitoring` project and the `dumbwaiter` service,
+  but it is not an access control boundary. Do not rename the Compose project
+  with `-p` without updating the filter.
+- Access logs include the path, Host, remote address and user-agent. The query
+  string is not logged, but the path can also contain sensitive data. Set up
+  redaction and access policies before routing real user traffic to the stack.
+- Metrics and logs are retained for 7 days. Volumes survive `obs-down`. Time-based
+  retention **does not limit disk usage**. Docker rotates logs (3 × 10 MB per
+  container). The vmagent and Vector queues are limited to about 256 MiB each.
+- Vector buffers logs on disk after reading them, but the Docker log source
+  does not guarantee exactly-once delivery or replay. Stopping the collector
+  can cause log loss. The application starts once Vector is ready to avoid
+  losing startup logs.
+- The stack has no cAdvisor or node exporter. RSS and CPU are process metrics,
+  not percentages of container limits. Disk and node pressure require separate
+  host monitoring.
+- The default fixture does not simulate TLS/HTTP2/HTTP3, IAM, slow clients or
+  saturation. The dashboards include the corresponding metrics, but this is not
+  an end-to-end test of those scenarios. Use Go integration tests and load tests
+  for those cases.
 
-Остановить без удаления данных:
+Stop the stack without deleting data:
 
 ```sh
 make obs-down
 ```
 
-Полностью удалить **локальные метрики, логи, Grafana DB и очереди этого стека**
-(необратимо; запускай только когда история больше не нужна):
+Permanently delete **this stack's local metrics, logs, Grafana database and queues**
+(irreversible; run only when you no longer need the history):
 
 ```sh
 docker compose -f deploy/monitoring/compose.yaml --profile load --profile tools down --volumes
 ```
 
-## Если данных нет
+## If you see no data
 
-1. `docker compose -f deploy/monitoring/compose.yaml ps` и `logs --tail=100`.
-2. Открой vmagent `/targets`: DNS/connection errors отличаются от пустой серии.
-3. Для Grafana проверь загрузку Logs plugin и datasource health; первый запуск
-   зависит от доступности каталога плагинов.
-4. Для логов проверь Vector health и точные Compose labels. Не задавай `-p`.
-5. Времена scrape 15s, latency offset 5s, batching логов 1s: один curl не обязан
-   немедленно отобразиться в графике `rate()`. Для нескольких samples подожди минуту.
+1. Run `docker compose -f deploy/monitoring/compose.yaml ps` and `logs --tail=100`.
+2. Open vmagent's `/targets`: distinguish DNS or connection errors from an empty series.
+3. In Grafana, check that the Logs plugin loaded and the data sources are healthy.
+   The first startup depends on the plugin catalog being available.
+4. For logs, check Vector's health and the exact Compose labels. Do not set `-p`.
+5. The scrape interval is 15s, the latency offset is 5s and the log batching
+   interval is 1s. A single curl request may not appear immediately on a `rate()`
+   graph. Wait a minute for several samples.

@@ -1,146 +1,163 @@
-# Нагрузочные тесты k6
+# Load testing with k6
 
-[Документация](README.md)
+English · [Русский](load-testing.ru.md)
 
-Сначала запусти [локальный стенд мониторинга](monitoring.md#запуск). Для первого прогона выполни `make test-load-smoke` из корня репозитория: 30 секунд при 10 запросах в секунду. Для остановки стенда используй `make obs-down`.
+[Documentation](README.md)
 
-Контейнер `grafana/k6:2.4.0`, установка k6 на хост не нужна. Нагрузка направлена
-**только в локальный fixture** через `http://dumbwaiter:8080` с Host
-`loadtest.local`. Это отдельный alias того же сайта/бакета. Он отделяет нагрузку
-от blackbox (`dumbwaiter`) и ручных curl (`localhost`) в метриках и логах.
-Существующий `scripts/loadtest.js` для произвольных объектов не меняется.
+First, [start the local monitoring stack](monitoring.md#start-the-stack). For your first run, execute `make test-load-smoke` from the repository root: 30 seconds at 10 requests per second. Use `make obs-down` to stop the stack.
 
-## Фоновый источник на 72 часа
+The tests run in the `grafana/k6:2.4.0` container. You don't need to install k6
+on the host. Traffic goes **only to the local fixture** via `http://dumbwaiter:8080`
+with Host `loadtest.local`. This is a separate alias for the same site/bucket.
+It distinguishes load test traffic from blackbox probes (`dumbwaiter`) and manual
+curl requests (`localhost`) in metrics and logs. The existing `scripts/loadtest.js`
+for testing arbitrary objects remains unchanged.
+
+## 72-hour background load
 
 ```sh
-make obs-load-up    # запускает/обновляет стек и отдельный k6-background
-make obs-load-logs  # ID прогона, сообщения k6; Ctrl-C отключает только просмотр
-make obs-load-down # останавливает только фоновую нагрузку
+make obs-load-up    # Start or update the stack and the separate k6-background service
+make obs-load-logs  # Show the run ID and k6 messages; Ctrl-C stops only the log viewer
+make obs-load-down # Stop only the background load
 ```
 
-Обычный `make obs-up` **не запускает** нагрузку: сервис включается явно через
-Compose profile `load`. Один проход длится 72 часа активной работы плюс setup
-и до 12 секунд graceful stop. Каждый час повторяются шесть стадий по 10 минут:
+A regular `make obs-up` **does not start** the load test. You must explicitly
+enable the service through the `load` Compose profile. Each run lasts 72 hours
+of active testing plus setup and up to 12 seconds for a graceful stop.
+Six 10-minute stages repeat every hour:
 
-| Стадия | Целевой RPS |
+| Stage | Target RPS |
 |---|---|
-| 1 | плавно 10 → 50 |
-| 2 | плавно 50 → 200 |
-| 3 | плато 200 |
-| 4 | плавно 200 → 80 |
-| 5 | плавно 80 → 10 |
-| 6 | плато 10 |
+| 1 | Ramp 10 → 50 |
+| 2 | Ramp 50 → 200 |
+| 3 | Hold at 200 |
+| 4 | Ramp 200 → 80 |
+| 5 | Ramp 80 → 10 |
+| 6 | Hold at 10 |
 
-Executor `ramping-arrival-rate`, timeUnit=1s; одна итерация — один запрос,
-редиректы и повторы в measured traffic выключены. Есть 100 предварительно
-подготовленных VUs, максимум 400. **Целевой RPS не гарантирует достигнутый**:
-при нехватке VUs k6 пишет dropped iterations, при аварии сервера растут ошибки.
-Не добавляй `sleep()` внутрь итерации arrival-rate теста.
+The `ramping-arrival-rate` executor uses timeUnit=1s. Each iteration sends one
+request, with redirects and retries disabled for measured traffic. k6 preallocates
+100 virtual users (VUs) and allows up to 400. **The target RPS is not guaranteed**:
+k6 reports dropped iterations if it runs out of VUs, and errors increase if the
+server fails. Do not add `sleep()` inside an arrival-rate test iteration.
 
-По завершении/ошибке контейнер не перезапускается автоматически; exit code
-сохраняется. Новый `obs-load-up` после остановки запускает новый 72h проход с
-новым ID, **не продолжает** предыдущий. Сон ноутбука, остановка Docker и нехватка
-ресурсов нарушают непрерывность; для настоящего soak-теста нужен хост без сна.
-`make obs-down` останавливает также оба k6-сервиса.
+The container does not restart automatically on completion or failure. It retains
+the exit code. Running `obs-load-up` again after a stop starts a new 72-hour run
+with a new ID. It **does not resume** the previous run. Laptop sleep, Docker
+shutdowns and resource shortages interrupt the test. For a true soak test, use
+a host that never sleeps. `make obs-down` also stops both k6 services.
 
-## Ручные профили через Make
+## Manual profiles with Make
 
-Сначала `make obs-up`, затем:
+Run `make obs-up` first, then:
 
 ```sh
-make test-load-smoke   # 30s, 10 RPS, около 300 запросов
-make test-load-steady  # 5m, 100 RPS, около 30 000 запросов
-make test-load-spike   # 3m: низкое плато → ramp → 1m при 200 → ramp → низкое плато
+make test-load-smoke   # 30s, 10 RPS, about 300 requests
+make test-load-steady  # 5m, 100 RPS, about 30,000 requests
+make test-load-spike   # 3m: low plateau → ramp up → 1m at 200 → ramp down → low plateau
 
-# Эквивалентный общий entrypoint:
+# Equivalent command using the common entrypoint:
 make test-load LOAD_PROFILE=spike
 ```
 
-Команда работает в foreground, печатает k6 summary и возвращает ненулевой
-код при нарушении thresholds. Ctrl-C прерывает прогон. Контейнер удаляется
-после выхода, результаты в VictoriaMetrics остаются. Ручная нагрузка и фон
-**складываются**: для изолированного сравнения сначала `make obs-load-down`.
+The command runs in the foreground, prints the k6 summary and exits with a
+nonzero code if any threshold is breached. Ctrl-C interrupts the run. The
+container is removed on exit, but results remain in VictoriaMetrics. Manual and
+background loads **add up**. Run `make obs-load-down` first for an isolated
+comparison.
 
-Для быстрых проверок можно сократить только время ручного профиля, не RPS:
-`make test-load LOAD_PROFILE=spike LOAD_TIME_SCALE=0.1` (18 секунд).
-Для background уменьшение времени запрещено. Короткие тесты имеют меньше
-samples; rate/quantile на графике нужно интерпретировать с учётом окна.
+For quick checks, you can shorten a manual profile's duration without changing
+its RPS: `make test-load LOAD_PROFILE=spike LOAD_TIME_SCALE=0.1` (18 seconds).
+You cannot shorten the background profile. Short tests produce fewer samples,
+so take the time window into account when interpreting rates and quantiles on
+the graphs.
 
-## Смесь и критерии результата
+## Request mix and pass criteria
 
-На каждые 100 итераций: 85 GET известного файла, 10 HEAD, 4 ожидаемых 404,
-1 ожидаемый 502 через `/upstream-error.txt`. Это детерминированная смесь для
-диагностических графиков, **не модель production-пользователей**. Тела GET
-проверяются целиком; правильный статус с оборванным/неверным body — ошибка.
+Every 100 iterations include 85 GET requests for a known file, 10 HEAD requests,
+4 expected 404 responses and 1 expected 502 via `/upstream-error.txt`. This
+deterministic mix is for diagnostic graphs, **not a model of production users**.
+The test checks entire GET response bodies. A truncated or incorrect body is a
+failure even if the status is correct.
 
-k6 принимает ожидаемые 404/502 через per-request response callback, поэтому
-`http_req_failed` означает неожиданную ошибку/transport failure, а не любую 5xx.
-На серверном графике штатно будет около 1% 502. Сравнение двух кривых это
-показывает, не скрывает. Любой admission 503, timeout или неверное тело нарушает
-проверку. Readiness/setup запросы исключены из measured RPS и HTTP thresholds.
+k6 accepts expected 404/502 responses through a per-request response callback,
+so `http_req_failed` indicates an unexpected error or transport failure, not
+every 5xx. About 1% of responses on the server graph should be 502s. Comparing
+the two curves makes this difference visible rather than hiding it. Any 503
+from admission control, timeout or incorrect body fails the check. Readiness
+and setup requests are excluded from measured RPS and HTTP thresholds.
 
 Thresholds: completed iterations >0, unfinished balance=0, dropped=0,
-unexpected responses <0.1%, unexpected HTTP failures <0.1%. У ручных профилей
-дополнительно p95<500ms, p99<1s. Это тестовые budgets локального fixture,
-**не утверждённые SLO**. Нет `abortOnFail`: фон продолжает давать трафик во время
-экспериментов, итоговый код показывает нарушение correctness/delivery thresholds.
+unexpected responses <0.1%, unexpected HTTP failures <0.1%. Manual profiles
+also require p95<500ms and p99<1s. These are test budgets for the local fixture,
+**not approved SLOs**. There is no `abortOnFail`: the background test keeps
+generating traffic during experiments, and the final exit code indicates
+whether the run breached correctness or delivery thresholds.
 
-## Что смотреть в Grafana
+## What to look for in Grafana
 
-[Load test / k6](http://localhost:3333/d/dumbwaiter-load) использует подход из
-`cubic-root · Load test`: план/клиент/сервер, ошибки, фазы запросов и saturation.
+[Load test / k6](http://localhost:3333/d/dumbwaiter-load) follows the approach
+of `cubic-root · Load test`: plan/client/server comparisons, errors, request
+phases and saturation.
 
-- `profile` и `testid` выбирают профиль и отдельный прогон; ID создаётся один раз
-  в entrypoint и одинаков для всех VUs. Разные процессы не пишут в одну серию.
-- Planned vs achieved RPS: сумма целевого rate и клиентского completion rate
-  выбранных прогонов рядом с общим серверным RPS для Host `loadtest.local`.
-  Отдельная панель показывает вклад каждого profile/testid.
-- p99 клиент/сервер и p95 фаз blocked/connecting/sending/waiting/receiving.
-  Клиентский `http_req_duration` = send+wait+receive; connect/blocked туда не входят.
-  **Разность двух p99 не равна сетевой latency**, поэтому такого вычитания нет.
-- Ошибки: rolling доля неожиданных HTTP результатов k6 рядом с серверными 5xx;
-  отдельно cumulative доля неверного status/body с начала прогона.
-- Dropped iterations, VUs, свежесть последнего sample, throughput и серверные
-  CPU/RSS/in-flight/admission rejections. Есть переход в Runtime / TLS.
+- Use `profile` and `testid` to select a profile and an individual run. The
+  entrypoint generates one ID per run and shares it across all VUs. Different
+  processes do not write to the same series.
+- Planned vs achieved RPS: the summed target rates and summed client completion
+  rates for the selected runs alongside the total server RPS for Host
+  `loadtest.local`. A separate panel shows each profile/testid's contribution.
+- Client/server p99 and p95 for the blocked/connecting/sending/waiting/receiving
+  phases. Client `http_req_duration` = send+wait+receive; it excludes connect
+  and blocked time. **The difference between two p99s is not network latency**,
+  so the dashboard does not subtract them.
+- Errors: the rolling fraction of unexpected k6 HTTP results alongside server
+  5xx responses, plus a separate cumulative fraction of incorrect status/body
+  results since the start of the run.
+- Dropped iterations, VUs, age of the latest sample, throughput and server
+  CPU/RSS/in-flight requests/admission rejections. There is a link to Runtime / TLS.
 
-У серверных метрик нет testid/profile — они **не фильтруются** выбором отдельного
-k6 прогона. Серверный RPS/latency объединяет все нагрузочные прогоны на этом Host,
-а runtime — вообще весь процесс. Не добавляем уникальный testid в labels
-приложения ради корреляции: это бесконтрольный рост cardinality. Для чистого
-сравнения запускай один прогон или выбирай все параллельные прогоны и учитывай
-их суммарный RPS.
+Server metrics have no testid/profile labels, so selecting an individual k6 run
+**does not filter them**. Server RPS and latency cover all load test runs on
+this Host, while runtime metrics cover the entire process. Adding a unique
+testid to application labels for correlation would cause unbounded cardinality
+growth. For a clean comparison, run one test at a time or select all concurrent
+runs and account for their combined RPS.
 
-## Память, доставка и дисковое пространство
+## Memory, delivery and disk space
 
-k6 отправляет результаты напрямую в VictoriaMetrics `/api/v1/write` каждые
-5 секунд; отдельный scrape target для k6 не нужен. Используются **native
-histograms** (`K6_FEATURES=native-histograms`), которые VictoriaMetrics хранит
-в `vmrange` buckets. Дашборд считает rolling quantiles по buckets, а не усредняет
-готовые p99. Для 72h режима выключены Trend thresholds и end-of-test summary:
-они потребовали бы хранения миллионов сырых latency samples. Rate/counter
-thresholds остаются включёнными. У коротких профилей подробный summary сохранён.
+k6 sends results directly to VictoriaMetrics at `/api/v1/write` every 5 seconds.
+There is no need for a separate k6 scrape target. The tests use **native
+histograms** (`K6_FEATURES=native-histograms`), which VictoriaMetrics stores in
+`vmrange` buckets. The dashboard calculates rolling quantiles from buckets
+rather than averaging precomputed p99s. The 72-hour profile disables Trend
+thresholds and the end-of-test summary because they would require storing
+millions of raw latency samples. Rate/counter thresholds remain enabled.
+Short profiles retain the detailed summary.
 
-Версия k6 закреплена: её `experimental-prometheus-rw` deprecated в пользу OTLP,
-но проверена с этим стеком. Stale markers выключены: k6 2.4 с native histograms
-в финальном batch смешивает samples/histograms, а VM 1.156 отвергает такой batch.
-Поэтому после завершения серии исчезают по обычной staleness, не мгновенно;
-смотри age последнего sample и статус контейнера. Remote write не заменяет
-надёжную очередь: при недоступной VM данные могут теряться. Ошибки output
-проверяются отдельно от exit code k6 в `obs-load-check`.
+The k6 version is pinned. Its `experimental-prometheus-rw` output is deprecated
+in favor of OTLP but has been tested with this stack. Stale markers are disabled:
+with native histograms, k6 2.4 mixes samples and histograms in the final batch,
+which VM 1.156 rejects. After the run ends, series disappear according to the
+usual staleness rules rather than immediately. Check the age of the last sample
+and the container status. Remote write is no substitute for a reliable queue:
+you may lose data if VM is unavailable. `obs-load-check` checks output errors
+separately from the k6 exit code.
 
-72h волна — около **23.76 млн запросов** плюс upstream error logs. Это много
-гигабайт сырых access-логов; фактический сжатый объём зависит от данных. Следи
-за диском Docker: 7-дневный retention не ограничивает объём. Небольшие fixture
-объекты не моделируют большие скачивания/медленных клиентов.
+The 72-hour load pattern generates about **23.76 million requests** plus upstream
+error logs. That means many gigabytes of raw access logs. The actual compressed
+size depends on the data. Monitor Docker disk usage: 7-day retention does not
+limit disk space consumption. Small fixture objects do not simulate large
+downloads or slow clients.
 
-Проверки:
+Checks:
 
 ```sh
-make obs-check       # JS contract tests, inspect всех профилей; без нагрузки
-make obs-load-check  # реальный smoke 30s + укороченные steady/spike, ~80s
-make obs-smoke       # все provisioned dashboard queries, включая k6
+make obs-check       # Run JS contract tests and inspect all profiles; no load
+make obs-load-check  # Run a real 30s smoke test and shortened steady/spike tests, ~80s
+make obs-smoke       # Run all provisioned dashboard queries, including k6
 ```
 
-`obs-load-check` проверяет thresholds, смесь статусов, target RPS, доставку
-метрик и реальный quantile из native histogram. CI запускает эти же проверки,
-но **не** фоновый 72h прогон. Полные 72 часа не подменяются коротким тестом.
+`obs-load-check` verifies thresholds, the status mix, target RPS, metric delivery
+and an actual quantile from a native histogram. CI runs the same checks but
+**not** the 72-hour background test. A short test does not replace the full
+72-hour run.

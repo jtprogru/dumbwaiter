@@ -1,56 +1,67 @@
-# Сборка, тесты и релизы
+# Builds, tests and releases
 
-[Документация](README.md)
+English · [Русский](development.ru.md)
 
-Запускай команды из корня репозитория. Для сборки нужны Go 1.26 или новее и GNU Make. Для обычных Go-тестов Docker не нужен.
+[Documentation](README.md)
 
-## Сборка
+Run commands from the repository root. Building requires Go 1.26 or later and GNU Make. Regular Go tests do not require Docker.
 
-`make` без аргументов показывает все цели. Основные:
+## Building
+
+Run `make` without arguments to list all targets. The main ones are:
 
 ```bash
-make build          # бинарник в ./dist
-make ci             # golangci-lint + тесты с -race, перед push
-make check-security # обязательные сценарии без проверки покрытия (Python 3, Helm, kubectl)
-make ci-full        # плюс gofmt, go mod tidy, govulncheck, проверка всех конфигов, рендер overlay-ев, helm-lint и compose-config
-make helm-lint      # helm lint чарта и dumbwaiter -check для конфига, который он рендерит
-make compose-config # docker compose config для обоих вариантов
-make docker-build   # образ ghcr.io/jtprogru/dumbwaiter:<git describe без v>
+make build          # write the binary to ./dist
+make ci             # golangci-lint + tests with -race, before pushing
+make check-docs     # page pairs and local links (Python 3, Pandoc)
+make check-security # required scenarios independent of coverage (Python 3, Helm, kubectl)
+make ci-full        # also gofmt, go mod tidy, govulncheck, config checks, overlay rendering, helm-lint and compose-config
+make helm-lint      # helm lint on the chart and dumbwaiter -check on the rendered config
+make compose-config # docker compose config for both setups
+make docker-build   # image ghcr.io/jtprogru/dumbwaiter:<git describe without v>
 ```
 
-При первом вызове Make устанавливает закреплённые версии golangci-lint и govulncheck в `./bin`. Makefile совместим с GNU Make 3.81 из macOS.
+Make installs pinned versions of golangci-lint and govulncheck in `./bin` on first use. The Makefile works with GNU Make 3.81 on macOS.
 
-В приложении используются AWS SDK for Go v2 для подписи SigV4, quic-go для HTTP/3, YAML для конфигурации, VictoriaMetrics/metrics для метрик и x/net для проверки HTTP-заголовков.
+The application uses AWS SDK for Go v2 for SigV4 signing, quic-go for HTTP/3, YAML for configuration, VictoriaMetrics/metrics for metrics and x/net for HTTP header validation.
 
-Версия везде одна и без `v`: бинарник (`-version`, метрика `dumbwaiter_build_info`), образ, версия и `appVersion` чарта, архивы и заголовок релиза. Букву `v` несёт только git-тег `v1.2.0`, этого требуют Go-модули. Чарту `v` запрещает и сам Helm: такая версия не проходит SemVer2, и без явного `--version` Helm её не находит.
+The binary (`-version` and the `dumbwaiter_build_info` metric), image, chart version and `appVersion`, archives and release title all use the same version without `v`. Only the Git tag (`v1.2.0`) carries the `v`, as required by Go modules. Helm also disallows `v` in chart versions: it fails SemVer2 validation, and Helm cannot find that version without an explicit `--version`.
 
-Сборочный образ `golang:1.27` закреплён по digest, его обновляет Dependabot. В финальный `scratch` из него попадают только `/dumbwaiter` и `/etc/ssl/certs/ca-certificates.crt`. Новый набор CA попадёт в контейнер после обновления digest и пересборки dumbwaiter. Процесс работает от `65532:65532` без `/etc/passwd` и `/etc/group`. В образе нет `/tmp` и базы часовых поясов, а `/etc/resolv.conf` и `/etc/hosts` предоставляет контейнерный рантайм. Порты: 8080 (HTTP), 8443/TCP и 8443/UDP (HTTPS и HTTP/3), 9090 (admin).
+Dependabot updates the digest pin for the `golang:1.27` build image. Only `/dumbwaiter` and `/etc/ssl/certs/ca-certificates.crt` make it into the final `scratch` image. To pick up a new CA bundle, update the digest and rebuild dumbwaiter. The process runs as `65532:65532` without `/etc/passwd` or `/etc/group`. The image has no `/tmp` or time zone database. The container runtime supplies `/etc/resolv.conf` and `/etc/hosts`. Ports: 8080 (HTTP), 8443/TCP and 8443/UDP (HTTPS and HTTP/3), 9090 (admin).
 
-В CI на обеих архитектурах `bash scripts/test-image.sh` проверяет уже собранный образ (`IMAGE` и `VERSION`), включая отказ при недоверенном CA и чтение объекта из локального RustFS по HTTPS с `SSL_CERT_FILE`.
+On both architectures, CI runs `bash scripts/test-image.sh` against the built image (`IMAGE` and `VERSION`). It checks that an untrusted CA causes a failure and that the proxy can read an object from a local RustFS instance over HTTPS with `SSL_CERT_FILE` set.
 
-## Интеграционные проверки
+## Bilingual documentation
 
-- [NetworkPolicy](cni.md): `make check-network-policies` проверяет рендер, `make test-integration-cni` создаёт одноразовый kind с Cilium.
-- [Мониторинг](monitoring.md): `make obs-check`, `make obs-up`, `make obs-smoke`, `make obs-down`.
-- [Нагрузка](load-testing.md): `make obs-load-check` на запущенном стенде.
-- [Обязательные сценарии безопасности](../SECURITY.md#security-contracts): `make check-security`.
+Update both versions of a page in the same PR. Keep the English text in `name.md` and the Russian translation alongside it in `name.ru.md`. Immediately below the first heading, add `English · [Русский](name.ru.md)` or `[English](name.md) · Русский`. Only this switch changes the language. All other links must stay in the same language. Use paths relative to the current file and fragments based on the destination page's headings. For a section on the current page, use `#fragment`. Shared files such as `LICENSE` have no translation.
 
-## Интеграция с S3
+Run `make check-docs` (also part of `make ci-full`). It requires Git, Python 3 and Pandoc with `gfm+sourcepos` support. The check runs offline, excludes `plans/` and verifies structure, not translation accuracy. To check an unpacked release, run `python3 scripts/check_docs.py --archive /path/to/unpacked-release` with the directory containing `README.md`.
 
-`make test-integration-s3` требует локальный Docker, Bash, curl и OpenSSL. Отдельный job `S3 compatibility (RustFS)` запускает ту же проверку. Обычным Go-тестам Docker не нужен. Скрипт запускает RustFS 1.1.0 по digest на случайном loopback-порту, создаёт два бакета и удаляет контейнер с данными при выходе. Подготовка идёт от отдельной учётной записи через встроенный `rc`. Каждому сайту выдаётся только `s3:GetObject` для `public/*` своего бакета. Профиль AWS не используется.
+The PR's CI summary warns when only one version changed between the merge base and the PR branch's HEAD. Reviewers should request a matching translation or confirm that the edit affects only one language, such as a typo fix. The warning itself does not block the PR.
 
-В режиме `path_style: true` тест проверяет SigV4, изоляцию сайтов, ключ с пробелом и Unicode, `Range`, `ETag` и `304`. Для обоих случаев — отсутствующего объекта и запрета чтения — без `s3:ListBucket` наблюдается такая разница:
+## Integration checks
 
-| Метод | RustFS 1.1.0 | Публичный ответ |
+- [NetworkPolicy](cni.md): `make check-network-policies` checks rendered manifests; `make test-integration-cni` creates a disposable kind cluster with Cilium.
+- [Monitoring](monitoring.md): `make obs-check`, `make obs-up`, `make obs-smoke`, `make obs-down`.
+- [Load testing](load-testing.md): `make obs-load-check` against the running stack.
+- [Security contracts](../SECURITY.md#security-contracts): `make check-security`.
+
+## S3 integration
+
+`make test-integration-s3` requires local Docker, Bash, curl and OpenSSL. The separate `S3 compatibility (RustFS)` job runs the same check. Regular Go tests do not require Docker. The script starts RustFS 1.1.0 pinned by digest on a random loopback port, creates two buckets and removes the container and its data on exit. It uses a separate account and the built-in `rc` for setup. Each site gets only `s3:GetObject` on `public/*` in its own bucket. No AWS profile is used.
+
+With `path_style: true`, the test covers SigV4, site isolation, a key containing a space and Unicode, `Range`, `ETag` and `304`. Without `s3:ListBucket`, both a missing object and a denied read produce the following results:
+
+| Method | RustFS 1.1.0 | Public response |
 | --- | --- | --- |
-| GET | 403, с телом | 404, `not found` |
-| HEAD | 403, без тела | 404, без тела |
+| GET | 403, with body | 404, `not found` |
+| HEAD | 403, no body | 404, no body |
 
-Это результат конкретного стенда, не гарантия для AWS S3 или других политик IAM. Хранилище может вернуть `404` для отсутствующего ключа. Неверную подпись RustFS также отклоняет с `403`; прокси не маскирует явную ошибку подписи в XML под отсутствие объекта.
+These results are specific to this setup, not a guarantee for AWS S3 or other IAM policies. Storage may return `404` for a missing key. RustFS also rejects invalid signatures with `403`; the proxy does not disguise an explicit XML signature error as a missing object.
 
-## Fuzz-тесты
+## Fuzz tests
 
-Начальный набор примеров выполняется в `go test ./...`. Для расширенной проверки запускай каждую цель отдельно, вне быстрого PR job:
+`go test ./...` runs the seed corpus. For extended fuzzing, run each target separately outside the fast PR job:
 
 ```bash
 go test ./internal/config  -run '^$' -fuzz '^FuzzNormalizeHost$' -fuzztime=30s
@@ -60,27 +71,27 @@ go test ./internal/s3      -run '^$' -fuzz '^FuzzObjectURL$'     -fuzztime=30s
 go test ./internal/metrics -run '^$' -fuzz '^FuzzSeriesLabel$'   -fuzztime=30s
 ```
 
-Цели не запускают сервис и не обращаются к S3. Для YAML разрешена только синтетическая переменная `DUMBWAITER_FUZZ_BUCKET`. Перед добавлением регрессии из `testdata/fuzz` в Git проверь, что пример не содержит чувствительных данных.
+The targets do not start the service or contact S3. YAML tests allow only the synthetic `DUMBWAITER_FUZZ_BUCKET` variable. Before committing a regression case from `testdata/fuzz`, check that it contains no sensitive data.
 
-## Покрытие кода бинарника
+## Binary code coverage
 
 ```bash
 make test-race GOTEST_FLAGS= && make check-coverage
 go tool cover -func=cover.out
 ```
 
-`go list -deps ./cmd/dumbwaiter` определяет пакеты основного модуля, включая `main`. `-coverpkg` учитывает обращения к ним из всех Go-тестов `./...`, в том числе к пакетам без собственных тестов. В знаменатель не входят сторонние модули и тестовые помощники. Код отдельных процессов, запущенных CLI-тестами, в профиль не попадает.
+`go list -deps ./cmd/dumbwaiter` identifies packages in the main module, including `main`. With `-coverpkg`, calls from all Go tests in `./...` count toward coverage, even for packages without their own tests. The denominator excludes third-party modules and test helpers. The profile does not include code that runs in separate processes started by CLI tests.
 
-В CI обязательный порог **85%** действует в `Test (ubuntu-latest, Go stable)` после успешных тестов. `make check-coverage` требует Python 3 и читает готовый профиль. Повторяющиеся блоки разных тестовых пакетов учитываются один раз: достаточно, чтобы блок выполнился хотя бы в одном пакете. Сравнение идёт по числу инструкций без округления: 17 из 20 проходят, 8499 из 10000 — нет, хотя `go tool cover` покажет 85,0%. Пустой, отсутствующий или повреждённый профиль не проходит проверку.
+CI enforces an **85%** threshold in `Test (ubuntu-latest, Go stable)` after tests pass. `make check-coverage` requires Python 3 and reads the existing profile. It counts duplicate blocks across test packages once: execution in any package is enough. The check uses statement counts without rounding: 17 out of 20 passes, but 8499 out of 10000 fails even though `go tool cover` displays 85.0%. Empty, missing or corrupt profiles fail the check.
 
-При отказе смотри сводку job и артефакт `coverage`. Скачанный профиль можно проверить командой `make check-coverage COVERPROFILE=/путь/к/cover.out`. Проверка не заменяет `make check-security`.
+On failure, see the job summary and the `coverage` artifact. To check a downloaded profile, run `make check-coverage COVERPROFILE=/path/to/cover.out`. This check does not replace `make check-security`.
 
-На `3cd870d` прежняя методика дала 79,2%, новая — 86,8% (652 из 751). После слияния #27 на `96e5ba3` результат на Linux/arm64 с Go 1.27.5 составил 714 из 798 (89,47%). При пересмотре порога повтори замеры на актуальном `main` в Linux и обоснуй изменение `THRESHOLD` в `scripts/coverage_gate.py` отдельным PR с обновлёнными граничными тестами и документацией. Не исключай пакеты бинарника ради прохождения CI.
+At `3cd870d`, the old method measured 79.2% and the new one 86.8% (652 of 751). After #27 merged at `96e5ba3`, Linux/arm64 with Go 1.27.5 reached 714 of 798 (89.47%). Before changing the threshold, repeat the measurements on the latest `main` on Linux. Justify the change to `THRESHOLD` in `scripts/coverage_gate.py` in a separate PR with updated boundary tests and documentation. Do not exclude packages from the binary's coverage just to pass CI.
 
-## Релизы
+## Releases
 
-[История изменений и инструкции по обновлению](../CHANGELOG.md) по версиям, начиная с `0.1.0`.
+The [changelog and upgrade instructions](../CHANGELOG.md) cover every release since `0.1.0`.
 
-Релиз собирает `.github/workflows/release.yaml` по тегу `vX.Y.Z` на коммите из `main`. Перед тегом `make set-version VERSION=X.Y.Z` выставляет версию в файлах репозитория, иначе workflow выдаст предупреждение (артефакты всё равно получат версию из тега). Сначала проходят проверки CI для тега (без отдельного теста kind), затем публикуются архивы с бинарниками для linux и darwin, образ `ghcr.io/jtprogru/dumbwaiter:X.Y.Z` для amd64 и arm64 и чарт `oci://ghcr.io/jtprogru/charts/dumbwaiter` версии `X.Y.Z`. Release notes берутся из сообщения аннотированного тега, без него GoReleaser соберёт их из коммитов. Релиз вручную создавать не нужно, его делает workflow.
+A `vX.Y.Z` tag on a commit from `main` triggers `.github/workflows/release.yaml`. Before tagging, run `make set-version VERSION=X.Y.Z` to set the version in the repository files. Otherwise the workflow warns, but the artifacts still use the tag version. CI runs on the tag first (without the separate kind test). The workflow then publishes binary archives for Linux and Darwin, the `ghcr.io/jtprogru/dumbwaiter:X.Y.Z` image for amd64 and arm64, and version `X.Y.Z` of the `oci://ghcr.io/jtprogru/charts/dumbwaiter` chart. Release notes come from the annotated tag message. Without one, GoReleaser generates them from commits. The workflow creates the release automatically.
 
-У каждого артефакта есть подписанная attestation, образ и чарт дополнительно подписаны cosign. Команды проверки есть в описании каждого релиза.
+Each artifact has a signed provenance attestation. The image and chart also have cosign signatures. See each release's notes for verification commands.

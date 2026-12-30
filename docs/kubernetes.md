@@ -1,20 +1,22 @@
-# Kubernetes: Helm и Kustomize
+# Kubernetes: Helm and Kustomize
 
-[Документация](README.md) · [Helm](#helm) · [Kustomize](#kustomize) · [Проверка изоляции admin-порта](cni.md)
+English · [Русский](kubernetes.ru.md)
 
-Оба варианта поддерживают Gateway API, Ingress и TLS в самом прокси. Команды ниже предполагают, что namespace `web` уже создан. До применения манифестов проверь `kubectl config current-context`.
+[Documentation](README.md) · [Helm](#helm) · [Kustomize](#kustomize) · [Verifying admin port isolation](cni.md)
 
-## Где терминировать TLS
+Both options support Gateway API, Ingress, and TLS termination in the proxy itself. The commands below assume the `web` namespace already exists. Run `kubectl config current-context` to check your context before applying the manifests.
 
-Есть два режима, выбор зависит от того, что стоит перед прокси.
+## Where to terminate TLS
 
-TLS на Ingress или Gateway. Прокси слушает plain HTTP на `:8080`, сертификаты и HTTP/3 живут на edge. Это самый простой вариант, и если в кластере уже есть Gateway API или Ingress-контроллер, лучше выбрать его. За edge прокси всё равно получит HTTP/1.1, так что HTTP/3 в нём самом здесь бесполезен.
+There are two options, depending on what sits in front of the proxy.
 
-TLS в прокси. Блок `server.https` в конфиге включает TLS на `:8443`, HTTP/2 и, по флагу `http3: true`, HTTP/3 на том же порту по UDP. Прокси публикуется через Service типа `LoadBalancer` с TCP и UDP на 443. Ответы по TCP получают `Alt-Svc`, по нему браузер переходит на HTTP/3.
+TLS at the Ingress or Gateway. The proxy listens for plain HTTP on `:8080`. The edge handles certificates and HTTP/3. This is the simplest option and the recommended one if your cluster already has Gateway API or an Ingress controller. The proxy receives HTTP/1.1 from the edge anyway, so enabling HTTP/3 on the proxy itself offers no benefit here.
+
+TLS in the proxy. The `server.https` configuration block enables TLS on `:8443`, HTTP/2, and, with `http3: true`, HTTP/3 over UDP on the same port. A `LoadBalancer` Service exposes the proxy on port 443 over both TCP and UDP. Responses over TCP include an `Alt-Svc` header that tells the browser how to switch to HTTP/3.
 
 ## Helm
 
-Чарт лежит в `deploy/helm/dumbwaiter`. Режим выбирается одним флагом: `httpRoute.enabled` для Gateway API, `ingress.enabled` для Ingress, `tls.enabled` для TLS и HTTP/3 в самом прокси. Конфиг прокси задаётся целиком в `config` в том же формате, что `config.example.yaml`. Адреса слушателей и блок `server.https` чарт собирает сам из `containerPorts` и `tls.*`, поэтому порты в конфиге, pod'е и Service не разъедутся. Хосты для `HTTPRoute`, `Ingress` и `Certificate` по умолчанию берутся из `config.sites`.
+The chart is in `deploy/helm/dumbwaiter`. Choose a mode with a single flag: `httpRoute.enabled` for Gateway API, `ingress.enabled` for Ingress, or `tls.enabled` for TLS and HTTP/3 in the proxy itself. Supply the entire proxy configuration under `config` in the same format as `config.example.yaml`. The chart builds the listener addresses and the `server.https` block from `containerPorts` and `tls.*` to keep the ports in the configuration, Pod, and Service in sync. By default, the chart takes the hostnames for `HTTPRoute`, `Ingress`, and `Certificate` from `config.sites`.
 
 ```bash
 kubectl -n web create secret generic dumbwaiter-s3 \
@@ -24,7 +26,7 @@ kubectl -n web create secret generic dumbwaiter-s3 \
 helm upgrade --install dumbwaiter deploy/helm/dumbwaiter -n web -f my-values.yaml
 ```
 
-`my-values.yaml` для TLS на Gateway:
+`my-values.yaml` for TLS at the Gateway:
 
 ```yaml
 config:
@@ -48,13 +50,13 @@ httpRoute:
       namespace: gateway-system
 ```
 
-Для TLS в прокси хватит `tls.enabled: true` и списка `tls.certificates`. Чарт смонтирует Secret'ы в `/etc/tls/<name>`, создаст `Certificate` для cert-manager и публичный Service `dumbwaiter-public` с 80/TCP, 443/TCP и 443/UDP. Helm 4 применяет манифесты через server-side apply и сохраняет обе записи на 443. Helm 3 строит client-side patch, сливает порты по номеру и на апгрейде может потерять одну из них, поэтому с ним включай `tls.service.separateUDP: true`, и UDP уедет в отдельный Service. Тот же флаг выручает, если балансировщик не умеет смешивать TCP и UDP.
+For TLS in the proxy, all you need is `tls.enabled: true` and a list of `tls.certificates`. The chart mounts the Secrets at `/etc/tls/<name>` and creates a `Certificate` for cert-manager and a public Service named `dumbwaiter-public` with 80/TCP, 443/TCP, and 443/UDP. Helm 4 uses server-side apply and preserves both entries for port 443. Helm 3 builds a client-side patch that merges ports by number and can drop one of the entries during an upgrade. To avoid that, set `tls.service.separateUDP: true` to put UDP in a separate Service. The same flag helps if your load balancer cannot mix TCP and UDP.
 
-Чарт откажется рендериться, если `server.https` задан руками в `config`, или если `tls.redirectToHTTPS` включён вместе с Ingress или Gateway: edge шлёт в прокси plain HTTP, получает 301 на https, и так по кругу. Примеры values для всех режимов лежат в `deploy/helm/dumbwaiter/ci`, их проверяет `make helm-lint`.
+The chart refuses to render if you set `server.https` manually under `config` or enable `tls.redirectToHTTPS` with Ingress or Gateway. The latter creates a redirect loop: the edge sends plain HTTP to the proxy, gets a 301 redirect to HTTPS, and repeats the request. You can find example values for all modes in `deploy/helm/dumbwaiter/ci`. Run `make helm-lint` to check them.
 
-### Доступ к метрикам
+### Metrics access
 
-NetworkPolicy включена по умолчанию. Пустой `networkPolicy.metricsFrom` закрывает admin-порт для других pod'ов; настрой allowlist перед включением scrape:
+NetworkPolicy is enabled by default. An empty `networkPolicy.metricsFrom` blocks access to the admin port from other Pods. Configure the allowlist before enabling scraping:
 
 ```yaml
 networkPolicy:
@@ -67,23 +69,23 @@ networkPolicy:
           app.kubernetes.io/name: vmagent
 ```
 
-Селекторы в одном элементе работают как **И**: доступ получают только Pod с меткой `app.kubernetes.io/name=vmagent` в namespace `monitoring`. Подставь фактические метки сборщика. Публичные порты доступны всем; UDP разрешён только при включённых TLS и HTTP/3.
+Selectors in the same list item use **AND** logic: only Pods labeled `app.kubernetes.io/name=vmagent` in the `monitoring` namespace get access. Substitute your scraper’s actual labels. The public ports are open to everyone. UDP is allowed only when both TLS and HTTP/3 are enabled.
 
-Правила разных NetworkPolicy складываются. Проверь, нет ли другой политики, разрешающей доступ всем. `make check-network-policies` сверяет метки Deployment, объединение правил ingress и `targetPort` публичных Service в рендере Helm или Kustomize. Чтобы подтвердить, что CNI применяет правила, [проверь соединения между Pod](cni.md). Затем [настрой сбор метрик](metrics.md#сбор-в-kubernetes).
+NetworkPolicy rules are additive. Check that no other policy grants access to everyone. `make check-network-policies` checks the Deployment labels, the combined ingress rules, and the `targetPort` of public Services in the manifests rendered by Helm or Kustomize. To confirm that the CNI enforces the rules, [test connections between Pods](cni.md). Then [set up metrics scraping](metrics.md#scraping-in-kubernetes).
 
 ## Kustomize
 
-В отличие от Helm, базовая NetworkPolicy разрешает доступ к admin-порту **всем Pod в namespace `monitoring`**. Убедись, что это соответствует твоей модели доступа.
+Unlike the Helm chart, the base NetworkPolicy grants access to the admin port to **all Pods in the `monitoring` namespace**. Make sure this matches your access model.
 
-Манифесты лежат в `deploy/kubernetes` в виде kustomize base и трёх overlay:
+The manifests in `deploy/kubernetes` consist of a Kustomize base and three overlays:
 
-- `overlays/gateway` добавляет `HTTPRoute` для Gateway API;
-- `overlays/ingress` добавляет классический `Ingress` с cert-manager;
-- `overlays/tls` включает TLS и HTTP/3 в прокси: `LoadBalancer` на 80/TCP, 443/TCP и 443/UDP, плюс `Certificate` для cert-manager.
+- `overlays/gateway` adds an `HTTPRoute` for Gateway API;
+- `overlays/ingress` adds a traditional `Ingress` with cert-manager;
+- `overlays/tls` enables TLS and HTTP/3 in the proxy: a `LoadBalancer` on 80/TCP, 443/TCP, and 443/UDP, plus a `Certificate` for cert-manager.
 
-Перед применением поправь домены, бакет и endpoint в `config.yaml` нужного overlay, а также имя Gateway, IngressClass или ClusterIssuer.
+Before applying the manifests, update the domains, bucket, and endpoint in the chosen overlay’s `config.yaml`. Also update the name of the Gateway, IngressClass, or ClusterIssuer as appropriate.
 
-Ключи к S3 кладутся в Secret, Deployment подхватывает его через `envFrom`:
+Store the S3 credentials in a Secret. The Deployment loads them via `envFrom`:
 
 ```bash
 kubectl -n web create secret generic dumbwaiter-s3 \
@@ -91,29 +93,29 @@ kubectl -n web create secret generic dumbwaiter-s3 \
   --from-literal=S3_SECRET_ACCESS_KEY=...
 ```
 
-Режим с TLS на edge:
+For TLS at the edge:
 
 ```bash
 kubectl -n web apply -k deploy/kubernetes/overlays/gateway
 ```
 
-Режим с TLS в прокси, обязательно через server-side apply:
+For TLS in the proxy, you must use server-side apply:
 
 ```bash
 kubectl -n web apply --server-side -k deploy/kubernetes/overlays/tls
 ```
 
-Client-side apply сливает порты Service по номеру и теряет одну из двух записей на 443 (TCP или UDP). Server-side apply различает их по паре `port` и `protocol`.
+Client-side apply merges Service ports by number and drops one of the two entries for port 443 (TCP or UDP). Server-side apply distinguishes them by the combination of `port` and `protocol`.
 
-Вместо прямого вызова `kubectl` можно сначала посмотреть изменения через `make diff OVERLAY=tls NAMESPACE=web`, а затем применить их через `make deploy OVERLAY=tls NAMESPACE=web`.
+Instead of running `kubectl` directly, you can preview the changes with `make diff OVERLAY=tls NAMESPACE=web` and then apply them with `make deploy OVERLAY=tls NAMESPACE=web`.
 
-Конфиг монтируется из ConfigMap с хешем в имени, поэтому при изменении конфига Kubernetes заменяет Pod. Прокси читает конфиг только при запуске.
+The configuration is mounted from a ConfigMap with a hash in its name, so Kubernetes replaces the Pod when the configuration changes. The proxy reads its configuration only at startup.
 
-## Ограничения TLS и HTTP/3
+## TLS and HTTP/3 limitations
 
-- Смешанные TCP и UDP на одном `LoadBalancer` поддерживаются в Kubernetes с 1.26, но облачный балансировщик тоже должен это уметь. Если не умеет, придётся завести два Service с закреплённым IP. В чарте это `tls.service.separateUDP`, IP закрепляется аннотациями провайдера в `tls.service.annotations`.
-- cert-manager нужен с DNS-01. HTTP-01 не сработает: порт 80 балансировщика приходит в прокси, а не в solver cert-manager'а.
-- quic-go при старте может предупредить, что не смог увеличить UDP receive buffer. Без привилегий это не лечится изнутри контейнера. Помогает `sysctl net.core.rmem_max=7500000` и `net.core.wmem_max=7500000` на нодах, но и без этого HTTP/3 работает.
-- При смене IP клиента (Wi-Fi на LTE) QUIC-соединение может попасть на другой pod и оборваться. Браузер переподключится, но миграция соединений между pod'ами не работает.
-- При `http3: true` dumbwaiter теперь применяет `server.read_header_timeout` к каждому потоку HTTP/3. Если ключ не задан, действует лимит 10 с, иначе — указанное в конфиге время. Если заголовки не пришли целиком, сервер сбрасывает только этот поток. Таймауты Caddy и Ingress не меняются.
-- `h3_max_incoming_streams` ограничивает число одновременных потоков в одном соединении; расход ресурсов на множество соединений и незавершённые запросы нужно измерять отдельно. QUIC PING не следует считать активностью, продлевающей HTTP/3 application idle timeout.
+- Kubernetes has supported mixing TCP and UDP on a single `LoadBalancer` since 1.26, but your cloud load balancer must support it too. Otherwise, you need two Services with a shared static IP address. In the chart, use `tls.service.separateUDP` and pin the IP address with provider-specific annotations in `tls.service.annotations`.
+- You need cert-manager with DNS-01. HTTP-01 won’t work: traffic on port 80 of the load balancer goes to the proxy, not to the cert-manager solver.
+- At startup, quic-go may warn that it couldn’t increase the UDP receive buffer. You can’t fix this from inside an unprivileged container. Setting `sysctl net.core.rmem_max=7500000` and `net.core.wmem_max=7500000` on the nodes helps, but HTTP/3 works without these changes.
+- If the client’s IP address changes (for example, when switching from Wi-Fi to LTE), the QUIC connection may land on a different Pod and drop. The browser will reconnect, but connection migration between Pods doesn’t work.
+- With `http3: true`, dumbwaiter now applies `server.read_header_timeout` to each HTTP/3 stream. The timeout is 10 seconds if the key is absent. Otherwise, the configured value applies. If the full headers don’t arrive in time, the server resets only that stream. Caddy and Ingress timeouts are unchanged.
+- `h3_max_incoming_streams` limits the number of concurrent streams per connection. Measure resource usage from many connections and incomplete requests separately. Don’t count QUIC PING as activity that extends the HTTP/3 application idle timeout.
