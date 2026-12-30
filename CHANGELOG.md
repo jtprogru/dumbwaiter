@@ -8,9 +8,29 @@ Each release heading links to the changes since the previous tag. For the first 
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
+**dumbwaiter 0.5.0** switches the container image to `scratch` and enforces the request header timeout on each HTTP/3 stream. Release archives now include both English and Russian documentation.
+
+### Upgrading from 0.4.0
+
+- **Breaking change for containers:** `scratch` has no `/etc/passwd` or `/etc/group`. Remove `docker run --user nonroot:nonroot` or `user: nonroot:nonroot` in Compose, or use `65532:65532` instead. The bundled Compose, Helm, and Kustomize configurations need no changes. Unlike the previous distroless image, the new image has no `/tmp` or time zone database. [PR #36](https://github.com/jtprogru/dumbwaiter/pull/36)
+- The root CA bundle now comes from the Go build image. After upgrading, read a known object over HTTPS through the proxy from each S3 bucket. Neither `-check` nor `/readyz` contacts S3. For instructions on adding or replacing trusted CAs without rebuilding the image, see [Compose](docs/host.md#trusted-cas-for-s3) or [Kubernetes](docs/kubernetes.md#trusted-cas-for-s3). [PR #43](https://github.com/jtprogru/dumbwaiter/pull/43)
+
+### Fixed
+
+- When dumbwaiter terminates HTTP/3, `server.read_header_timeout` (default: 10 seconds) now limits how long each stream can take to send request headers. Incomplete headers reset only that stream. The connection stays usable and the timeout does not limit downloads. [PR #40](https://github.com/jtprogru/dumbwaiter/pull/40)
+
+### Added
+
+- `make test-integration-cni` checks admin port isolation for Helm and Kustomize in a disposable kind cluster with Cilium. Network policies are unchanged. The separate [cluster report](docs/reports/cni-2026-12-30.md) covers image `0.4.0`. [PR #41](https://github.com/jtprogru/dumbwaiter/pull/41)
+- [Guides and reports](docs/README.md) are available in English by default and in Russian alongside them. CI checks local links and language pairs and warns about translation drift. [PR #42](https://github.com/jtprogru/dumbwaiter/pull/42)
+
 ### Changed
 
-- The final image switched from distroless to `scratch`. It has no `/etc/passwd` or `/etc/group`. If you use `docker run --user nonroot:nonroot` or `user: nonroot:nonroot` in Compose, remove the override or replace the name with `65532:65532`. The bundled Compose, Helm, and Kustomize configurations need no changes. The root CA bundle for S3 now comes from the Go build image and may differ from the previous bundle. After upgrading, verify that you can read an object over HTTPS: `/readyz` does not contact S3.
+- Pinned Helm, Kustomize, and Compose to `0.5.0`. Docker builds reuse the Go module layer and compile without network access after downloading dependencies. [PR #35](https://github.com/jtprogru/dumbwaiter/pull/35)
+- Updated AWS SDK for Go v2 `1.50.0 → 1.51.2`, smithy-go `1.30.1 → 1.32.0`, quic-go `0.66.0 → 0.67.0`, CodeQL Actions `4.39.5 → 4.39.7`, and the `golang:1.27` build image digest. (`cf6a13c`, `0c6bc1a`, `f7ef7bb`)
+- Documented the required `Security contracts` check. Server tests now compare exact metric samples and report related series on failure. The `/metrics` format is unchanged. (`e4910e1`, `95719ac`)
 
 ## [0.4.0] - 2026-12-29
 
@@ -124,7 +144,8 @@ Before upgrading, run `dumbwaiter -check -config /etc/dumbwaiter/config.yaml` **
 - Configured CodeQL, govulncheck, zizmor, Dependency Review, and OpenSSF Scorecard. (`3c2653e`, `1a7a931`)
 - Pinned base images by digest. Added a security policy with instructions for reporting vulnerabilities. [PR #2](https://github.com/jtprogru/dumbwaiter/pull/2) (`df63a06`, `9a143fa`, `7662cb7`)
 
-[Unreleased]: https://github.com/jtprogru/dumbwaiter/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/jtprogru/dumbwaiter/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/jtprogru/dumbwaiter/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/jtprogru/dumbwaiter/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/jtprogru/dumbwaiter/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jtprogru/dumbwaiter/compare/v0.1.0...v0.2.0
